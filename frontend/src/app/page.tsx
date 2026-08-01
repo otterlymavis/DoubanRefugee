@@ -102,6 +102,9 @@ const exportTargets: ExportTargetDef[] = [
   { destination: "backup", label: "Backup", subtitle: "JSON", icon: HardDrive, iconClass: "text-foreground" },
 ];
 
+const SCRAPE_PAGE_LIMIT = 500;
+const ACCOUNT_BACKUP_PAGE_LIMIT = 200;
+
 export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<CanonicalMedia[]>([]);
@@ -156,15 +159,34 @@ export default function Home() {
   );
 
   useEffect(() => {
-    try {
-      setItems(loadLibrary());
-      setStatuses(loadStatuses());
-      setNotionToken(localStorage.getItem("dr_notion_token") || "");
-      setNotionDbId(localStorage.getItem("dr_notion_db_id") || "");
-      setNotionDbName(localStorage.getItem("dr_notion_db_name") || "");
-    } catch (error) {
-      setStatus(messageFrom(error));
-    }
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const loadErrors: string[] = [];
+      try {
+        setItems(loadLibrary());
+      } catch (error) {
+        loadErrors.push(`Library: ${messageFrom(error)}`);
+      }
+      try {
+        setStatuses(loadStatuses());
+      } catch (error) {
+        loadErrors.push(`Statuses: ${messageFrom(error)}`);
+      }
+      try {
+        localStorage.removeItem("dr_notion_token");
+        setNotionDbId(localStorage.getItem("dr_notion_db_id") || "");
+        setNotionDbName(localStorage.getItem("dr_notion_db_name") || "");
+      } catch (error) {
+        loadErrors.push(messageFrom(error));
+      }
+      if (loadErrors.length > 0) {
+        setStatus(loadErrors.join(" "));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   function updateLibrary(nextItems: CanonicalMedia[], message: string) {
@@ -223,7 +245,8 @@ export default function Home() {
     const userId = scrapeUserId.trim();
     if (!userId) { setStatus("Enter a Douban user ID first."); return; }
     const startPage = Math.max(1, Math.floor(accountStartPage || 1));
-    const endPage = Math.max(startPage, Math.floor(accountEndPage || startPage));
+    const requestedEndPage = Math.max(startPage, Math.floor(accountEndPage || startPage));
+    const endPage = Math.min(requestedEndPage, startPage + ACCOUNT_BACKUP_PAGE_LIMIT - 1);
     const backupTypes = accountBackupTypes.length > 0 ? accountBackupTypes : accountBackupOptions.map((option) => option.type);
     let scraped: DoubanStatus[] = [];
     const errors: string[] = [];
@@ -233,6 +256,9 @@ export default function Home() {
     setAccountScrapeRunning(true);
     setAccountScrapeProgress("Starting account backup...");
     setAccountScrapeResults([]);
+    if (requestedEndPage !== endPage) {
+      setStatus(`Account backup range capped at ${ACCOUNT_BACKUP_PAGE_LIMIT} pages per section.`);
+    }
 
     for (const backupType of backupTypes) {
       const sectionStart = backupType === "profile" ? 1 : startPage;
@@ -244,9 +270,11 @@ export default function Home() {
           const label = `${backupType} p${page}${urls.length > 1 ? `.${urlIndex + 1}` : ""}`;
           setAccountScrapeProgress(`Scraping ${label}... (${scraped.length} entries so far)`);
           try {
-            const params = new URLSearchParams({ url });
-            if (scrapeCookie) params.set("cookie", scrapeCookie);
-            const res = await fetch(`/api/account-backup?${params}`);
+            const res = await fetch("/api/account-backup", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ url, ...(scrapeCookie ? { cookie: scrapeCookie } : {}) }),
+            });
             const data: { entries?: DoubanStatus[]; error?: string } = await res.json();
             if (!res.ok) throw new Error(data.error ?? "Account backup scrape failed");
             const pageEntries = data.entries || [];
@@ -282,12 +310,14 @@ export default function Home() {
           end_page: endPage,
           scraped_pages: scrapedPages,
           errors,
+          partial: errors.length > 0,
           scraped_at: new Date().toISOString(),
         },
       },
     }));
     const next = mergeStatuses(statuses, annotated);
-    updateStatuses(next, `Backed up ${annotated.length} account entry/entries from ${backupTypes.length} section(s).${errors.length ? ` ${errors.length} section/page error(s).` : ""}`);
+    const capNote = requestedEndPage !== endPage ? ` Range capped at ${ACCOUNT_BACKUP_PAGE_LIMIT} pages per section.` : "";
+    updateStatuses(next, `Backed up ${annotated.length} account entry/entries from ${backupTypes.length} section(s).${errors.length ? ` ${errors.length} section/page error(s).` : ""}${capNote}`);
   }
 
   function exportFile(target: ExportTargetDef) {
@@ -331,6 +361,20 @@ export default function Home() {
     setScrapeRunning(true);
     setScrapeProgress("Starting…");
     let scraped: CanonicalMedia[] = [];
+    const stopMessages: string[] = [];
+    const finishScrape = (messagePrefix = "") => {
+      setScrapeProgress("");
+      setScrapeRunning(false);
+      if (scraped.length === 0) {
+        setStatus(messagePrefix || stopMessages.join(" ") || `No items found for Douban ${scrapeMediaType === "all" ? "all-media" : scrapeMediaType} scrape for ${userId}.`);
+        return;
+      }
+      const next = mergeItems(items, scraped);
+      updateLibrary(
+        next,
+        `${messagePrefix ? `${messagePrefix} ` : ""}${stopMessages.length ? `${stopMessages.join(" ")} ` : ""}Imported ${scraped.length} item(s) from Douban ${scrapeMediaType === "all" ? "all-media" : scrapeMediaType} scrape for ${userId}. Library: ${next.length}.`,
+      );
+    };
 
     const mediaTypes: MediaType[] = scrapeMediaType === "all" ? ["movie", "book", "music"] : [scrapeMediaType];
 
@@ -338,15 +382,29 @@ export default function Home() {
       for (const section of sections) {
         let url: string | null = doubanPageUrl(userId, mediaType, section);
         let page = 0;
+        const seenUrls = new Set<string>();
 
         while (url) {
+          if (seenUrls.has(url)) {
+            stopMessages.push(`Stopped ${mediaType} ${section}: Douban returned a repeated next page.`);
+            url = null;
+            break;
+          }
+          if (page >= SCRAPE_PAGE_LIMIT) {
+            stopMessages.push(`Stopped ${mediaType} ${section} after ${SCRAPE_PAGE_LIMIT} pages.`);
+            url = null;
+            break;
+          }
+          seenUrls.add(url);
           const label = `${mediaType} ${section === "collect" ? "watched" : "wishlist"} p${page + 1}`;
           setScrapeProgress(`Scraping ${label}… (${scraped.length} items so far)`);
 
           try {
-            const params = new URLSearchParams({ url });
-            if (scrapeCookie) params.set("cookie", scrapeCookie);
-            const res: Response = await fetch(`/api/scrape?${params}`);
+            const res: Response = await fetch("/api/scrape", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ url, ...(scrapeCookie ? { cookie: scrapeCookie } : {}) }),
+            });
             const data: { items?: CanonicalMedia[]; nextUrl?: string | null; error?: string } = await res.json();
             if (!res.ok) throw new Error(data.error ?? "Scrape failed");
             scraped = [...scraped, ...(data.items ?? [])];
@@ -354,18 +412,15 @@ export default function Home() {
             page++;
             if (url) await new Promise((r) => setTimeout(r, 600));
           } catch (e) {
-            setScrapeProgress("");
-            setScrapeRunning(false);
-            setStatus(`Scrape error: ${messageFrom(e)}`);
-            return;
+            stopMessages.push(`Skipped ${mediaType} ${section}: ${messageFrom(e)}`);
+            url = null;
+            break;
           }
         }
       }
     }
 
-    setScrapeProgress("");
-    setScrapeRunning(false);
-    importItems(scraped, `Douban ${scrapeMediaType === "all" ? "all-media" : scrapeMediaType} scrape for ${userId}`);
+    finishScrape();
   }
 
   async function enrichLibrary() {
@@ -380,9 +435,15 @@ export default function Home() {
       const item = needsEnrich[i];
       setEnrichProgress(`Fetching ${i + 1}/${needsEnrich.length} — ${item.titles.zh || item.source_id}`);
       try {
-        const params = new URLSearchParams({ sourceId: item.source_id, mediaType: item.media_type });
-        if (scrapeCookie) params.set("cookie", scrapeCookie);
-        const res = await fetch(`/api/enrich?${params}`);
+        const res = await fetch("/api/enrich", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sourceId: item.source_id,
+            mediaType: item.media_type,
+            ...(scrapeCookie ? { cookie: scrapeCookie } : {}),
+          }),
+        });
         const data = await res.json() as EnrichResult & { error?: string };
         if (res.ok && (data.originalTitle || data.imdbId || data.year)) {
           updatedItems = updatedItems.map((it) => {
@@ -415,11 +476,14 @@ export default function Home() {
     setNotionError("");
     setNotionDbName("");
     try {
-      const res = await fetch(`/api/notion/test?${new URLSearchParams({ token: notionToken, databaseId: notionDbId })}`);
+      const res = await fetch("/api/notion/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: notionToken, databaseId: notionDbId }),
+      });
       const data = await res.json() as { name?: string; error?: string };
       if (!res.ok) throw new Error(data.error);
       setNotionDbName(data.name || "Connected");
-      localStorage.setItem("dr_notion_token", notionToken);
       localStorage.setItem("dr_notion_db_id", notionDbId);
       localStorage.setItem("dr_notion_db_name", data.name || "");
     } catch (e) { setNotionError(messageFrom(e)); }
@@ -449,29 +513,42 @@ export default function Home() {
   function clearStatuses() { updateStatuses([], "Account backup cleared."); }
 
   function importAnyJson(text: string, label: string) {
-    const parsed = JSON.parse(text) as { items?: unknown; entries?: unknown; statuses?: unknown };
-    const hasItems = !Array.isArray(parsed) && Array.isArray(parsed.items);
-    const hasEntries = !Array.isArray(parsed) && (Array.isArray(parsed.entries) || Array.isArray(parsed.statuses));
+    const parsed = JSON.parse(text) as unknown;
+    const parsedRecord = isRecord(parsed) ? parsed : {};
+    const hasItems = Array.isArray(parsedRecord.items);
+    const hasEntries = Array.isArray(parsedRecord.entries) || Array.isArray(parsedRecord.statuses);
+    const messages: string[] = [];
+    const errors: string[] = [];
 
     if (hasItems) {
-      const incomingItems = parseJsonItems(text);
-      const nextItems = mergeItems(items, incomingItems);
-      saveLibrary(nextItems);
-      setItems(nextItems);
+      try {
+        const incomingItems = parseJsonItems(text);
+        const nextItems = mergeItems(items, incomingItems);
+        saveLibrary(nextItems);
+        setItems(nextItems);
+        messages.push(`media library: ${items.length} -> ${nextItems.length}`);
+      } catch (error) {
+        errors.push(`media library: ${messageFrom(error)}`);
+      }
     }
 
     if (hasEntries) {
-      const incomingStatuses = parseStatusJson(text);
-      const nextStatuses = mergeStatuses(statuses, incomingStatuses);
-      saveStatuses(nextStatuses);
-      setStatuses(nextStatuses);
+      try {
+        const incomingStatuses = parseStatusJson(text);
+        const nextStatuses = mergeStatuses(statuses, incomingStatuses);
+        saveStatuses(nextStatuses);
+        setStatuses(nextStatuses);
+        messages.push(`account backup: ${statuses.length} -> ${nextStatuses.length}`);
+      } catch (error) {
+        errors.push(`account backup: ${messageFrom(error)}`);
+      }
     }
 
     if (hasItems || hasEntries) {
       setStatus([
-        hasItems ? `media library: ${items.length} -> ${mergeItems(items, parseJsonItems(text)).length}` : "",
-        hasEntries ? `account backup: ${statuses.length} -> ${mergeStatuses(statuses, parseStatusJson(text)).length}` : "",
-      ].filter(Boolean).join("; "));
+        ...messages,
+        ...errors.map((error) => `Skipped ${error}`),
+      ].join("; ") || `No importable data found in ${label}.`);
       return;
     }
 
@@ -780,7 +857,7 @@ export default function Home() {
                   <summary className="cursor-pointer list-none text-[11px] text-primary hover:underline">How to create a Notion integration ›</summary>
                   <ol className="mt-2 space-y-1 rounded-xl bg-muted/60 p-3 text-[11px] text-muted-foreground list-decimal list-inside">
                     <li>Go to <strong>notion.so/my-integrations</strong> and click <strong>New integration</strong></li>
-                    <li>Name it (e.g. "DoubanRefugee"), select your workspace, click <strong>Submit</strong></li>
+                    <li>Name it (e.g. &quot;DoubanRefugee&quot;), select your workspace, click <strong>Submit</strong></li>
                     <li>Copy the <strong>Internal Integration Token</strong> (starts with <code>secret_</code>)</li>
                     <li>In your Notion database page, click <strong>⋯ → Connect to → your integration</strong></li>
                   </ol>
@@ -830,6 +907,18 @@ export default function Home() {
                 <div className="rounded-xl bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
                   Last sync — <strong className="text-foreground">{notionResult.created}</strong> created · <strong className="text-foreground">{notionResult.updated}</strong> updated
                   {notionResult.failed > 0 && <> · <strong className="text-destructive">{notionResult.failed}</strong> failed</>}
+                  {notionResult.errors.length > 0 && (
+                    <div className="mt-2 space-y-1 text-destructive">
+                      {notionResult.errors.slice(0, 3).map((error) => (
+                        <p key={error.key}>
+                          <strong>{error.title}</strong>: {error.message}
+                        </p>
+                      ))}
+                      {notionResult.errors.length > 3 && (
+                        <p>+{notionResult.errors.length - 3} more sync error(s).</p>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -855,7 +944,7 @@ export default function Home() {
                 </Button>
               </div>
               {notionSyncing && (
-                <p className="text-[11px] text-muted-foreground">Syncing at ~3 items/sec to respect Notion rate limits. Don't close this tab.</p>
+                <p className="text-[11px] text-muted-foreground">Syncing at ~3 items/sec to respect Notion rate limits. Don&apos;t close this tab.</p>
               )}
             </div>
           )}
@@ -878,7 +967,7 @@ export default function Home() {
               <tbody>
                 {items.map((item) => (
                   <tr
-                    key={`${item.media_type}:${item.source_id}:${item.collection_status || "item"}`}
+                    key={libraryRowKey(item)}
                     className="border-b last:border-0 hover:bg-muted/30"
                   >
                     <td className="px-4 py-2.5">
@@ -1049,7 +1138,7 @@ export default function Home() {
               {statuses.length > 0 && (
                 <div className="space-y-2 border-t pt-3">
                   {statuses.slice(0, 5).map((item) => (
-                    <div key={item.source_id} className="rounded-xl border bg-background/60 p-3">
+                    <div key={`${item.entry_type || "status"}:${item.source_id}`} className="rounded-xl border bg-background/60 p-3">
                       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                         <span className="font-medium">{item.entry_type || "status"} / {item.author.name || item.title || item.source_id}</span>
                         <span>{item.created_at || ""}</span>
@@ -1139,4 +1228,15 @@ function ExportCard({
 
 function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function libraryRowKey(item: CanonicalMedia) {
+  const status = item.collection_status === "watchlist" || item.collection_status === "watching"
+    ? item.collection_status
+    : "completed";
+  return `${item.media_type}:${item.source_id}:${status}`;
 }

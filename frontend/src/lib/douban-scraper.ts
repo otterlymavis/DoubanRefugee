@@ -39,6 +39,22 @@ const FETCH_HEADERS = {
   "Upgrade-Insecure-Requests": "1",
 };
 
+const MEDIA_DOUBAN_HOSTS = ["movie.douban.com", "book.douban.com", "music.douban.com"] as const;
+const ACCOUNT_DOUBAN_HOSTS = ["www.douban.com"] as const;
+const ALL_DOUBAN_HOSTS = [...MEDIA_DOUBAN_HOSTS, ...ACCOUNT_DOUBAN_HOSTS] as const;
+const SUPPORTED_ACCOUNT_PATHS = new Set([
+  "statuses",
+  "notes",
+  "reviews",
+  "discussion",
+  "comments",
+  "photos",
+  "doulists",
+  "contacts",
+  "rev_contacts",
+  "events",
+]);
+
 export type EnrichResult = {
   sourceId: string;
   originalTitle?: string;
@@ -47,13 +63,20 @@ export type EnrichResult = {
   year?: number;
 };
 
+export class DoubanInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DoubanInputError";
+  }
+}
+
 export async function enrichSubject(sourceId: string, mediaType: MediaType, cookie?: string): Promise<EnrichResult> {
+  if (!/^\d+$/.test(sourceId)) {
+    throw new DoubanInputError("Douban source ID must be numeric.");
+  }
   const sub = mediaType === "book" ? "book" : mediaType === "music" ? "music" : "movie";
   const url = `https://${sub}.douban.com/subject/${sourceId}/`;
-  const headers: Record<string, string> = { ...FETCH_HEADERS };
-  if (cookie) headers["Cookie"] = cookie;
-
-  const res = await fetch(url, { headers, redirect: "follow" });
+  const { response: res } = await fetchDouban(url, cookie, MEDIA_DOUBAN_HOSTS);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const html = await res.text();
   const root = parse(html);
@@ -115,10 +138,8 @@ export function doubanAccountBackupPageUrls(userId: string, backupType: AccountB
 }
 
 export async function scrapeDoubanPage(url: string, cookie?: string): Promise<ScrapePageResult> {
-  const headers: Record<string, string> = { ...FETCH_HEADERS };
-  if (cookie) headers["Cookie"] = cookie;
-
-  const response = await fetch(url, { headers, redirect: "follow" });
+  const safeUrl = requireDoubanUrl(url, MEDIA_DOUBAN_HOSTS);
+  const { response, url: finalUrl } = await fetchDouban(safeUrl, cookie, MEDIA_DOUBAN_HOSTS);
 
   if (!response.ok) {
     if (response.status === 403) {
@@ -143,20 +164,20 @@ export async function scrapeDoubanPage(url: string, cookie?: string): Promise<Sc
     throw new Error("Douban requires login for this profile. Paste your session cookie in the advanced options.");
   }
 
-  const mediaType = url.includes("book.douban.com") ? "book" : url.includes("music.douban.com") ? "music" : "movie";
-  const collectionStatus: "completed" | "watchlist" = url.includes("/wish") ? "watchlist" : "completed";
+  const mediaType = finalUrl.includes("book.douban.com") ? "book" : finalUrl.includes("music.douban.com") ? "music" : "movie";
+  const collectionStatus: "completed" | "watchlist" = finalUrl.includes("/wish") ? "watchlist" : "completed";
 
   return {
-    items: parseItems(html, url, mediaType as MediaType, collectionStatus),
-    nextUrl: findNextUrl(html, url),
+    items: parseItems(html, finalUrl, mediaType as MediaType, collectionStatus),
+    nextUrl: findNextUrl(html, finalUrl, MEDIA_DOUBAN_HOSTS),
   };
 }
 
 export async function scrapeDoubanAccountBackupPage(url: string, cookie?: string): Promise<AccountBackupPageResult> {
-  const headers: Record<string, string> = { ...FETCH_HEADERS };
-  if (cookie) headers["Cookie"] = cookie;
-
-  const response = await fetch(url, { headers, redirect: "follow" });
+  const safeUrl = requireDoubanUrl(url, ACCOUNT_DOUBAN_HOSTS);
+  requireAccountBackupUrl(safeUrl);
+  const { response, url: finalUrl } = await fetchDouban(safeUrl, cookie, ACCOUNT_DOUBAN_HOSTS);
+  requireAccountBackupUrl(finalUrl);
   if (!response.ok) {
     if (response.status === 403) {
       throw new Error("Douban blocked the request (HTTP 403). Paste your session cookie and try again.");
@@ -173,8 +194,8 @@ export async function scrapeDoubanAccountBackupPage(url: string, cookie?: string
   }
 
   return {
-    entries: parseAccountEntries(html, url),
-    nextUrl: findNextUrl(html, url),
+    entries: parseAccountEntries(html, finalUrl),
+    nextUrl: findNextUrl(html, finalUrl, ACCOUNT_DOUBAN_HOSTS),
   };
 }
 
@@ -184,6 +205,63 @@ function compact(value: string): string {
 
 function absoluteUrl(href: string, base: string): string {
   try { return new URL(href, base).href; } catch { return href; }
+}
+
+function requireDoubanUrl(rawUrl: string, allowedHosts: readonly string[]): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new DoubanInputError("Invalid Douban URL.");
+  }
+
+  if (parsed.protocol !== "https:" || !allowedHosts.includes(parsed.hostname)) {
+    throw new DoubanInputError("Only supported Douban HTTPS URLs can be scraped.");
+  }
+
+  return parsed.href;
+}
+
+function requireAccountBackupUrl(rawUrl: string): string {
+  const parsed = new URL(rawUrl);
+  if (!accountUserIdFromPath(parsed.pathname)) {
+    throw new DoubanInputError("Only supported Douban account backup pages can be scraped.");
+  }
+  return parsed.href;
+}
+
+function accountUserIdFromPath(pathname: string): string {
+  const match = pathname.match(/^\/people\/([^/]+)(?:\/([^/?#]+)(?:\/([^/?#]+))?)?\/?$/);
+  if (!match || match[1] === "status") return "";
+  const section = match[2] || "";
+  const subSection = match[3] || "";
+  if (!section) return match[1];
+  if (section === "doulists" && subSection === "all") return match[1];
+  return !subSection && SUPPORTED_ACCOUNT_PATHS.has(section) ? match[1] : "";
+}
+
+async function fetchDouban(
+  url: string,
+  cookie: string | undefined,
+  allowedHosts: readonly string[],
+): Promise<{ response: Response; url: string }> {
+  let currentUrl = requireDoubanUrl(url, allowedHosts);
+
+  for (let redirects = 0; redirects <= 5; redirects += 1) {
+    const headers: Record<string, string> = { ...FETCH_HEADERS };
+    if (cookie) headers.Cookie = cookie;
+
+    const response = await fetch(currentUrl, { headers, redirect: "manual" });
+    if (response.status < 300 || response.status >= 400) {
+      return { response, url: currentUrl };
+    }
+
+    const location = response.headers.get("location");
+    if (!location) return { response, url: currentUrl };
+    currentUrl = requireDoubanUrl(new URL(location, currentUrl).href, allowedHosts);
+  }
+
+  throw new Error("Douban redirected too many times.");
 }
 
 function subjectId(url: string): string {
@@ -256,7 +334,11 @@ function parseAccountEntries(html: string, pageUrl: string): DoubanStatus[] {
 }
 
 function profileUserId(pageUrl: string) {
-  return pageUrl.match(/\/people\/([^/]+)/)?.[1] || "profile";
+  try {
+    return accountUserIdFromPath(new URL(pageUrl).pathname) || "profile";
+  } catch {
+    return "profile";
+  }
 }
 
 function parseProfileEntry(root: ReturnType<typeof parse>, pageUrl: string): DoubanStatus[] {
@@ -294,7 +376,7 @@ function parseStatusEntries(root: ReturnType<typeof parse>, pageUrl: string): Do
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const time = node.querySelector(".created_at, .lnk-time, a[href*='/status/']");
-    const sourceUrl = absoluteUrl(time?.getAttribute("href") || `/people/status/${id}/`, pageUrl);
+    const sourceUrl = absoluteUrl(time?.getAttribute("href") || `/people/${profileUserId(pageUrl)}/status/${id}/`, pageUrl);
     const content = compact(node.querySelector(".status-saying, .status-content, .text, blockquote p, .content p")?.text || "");
 
     const comments = parseVisibleComments(node, pageUrl);
@@ -498,13 +580,19 @@ function parseItems(html: string, pageUrl: string, mediaType: MediaType, collect
   return items;
 }
 
-function findNextUrl(html: string, currentUrl: string): string | null {
+function findNextUrl(html: string, currentUrl: string, allowedHosts: readonly string[] = ALL_DOUBAN_HOSTS): string | null {
   const root = parse(html);
 
   const direct = root.querySelector("link[rel='next'], .paginator .next a, .paginator a.next, span.next a");
   const directHref = direct?.getAttribute("href");
   if (directHref) {
-    try { return new URL(directHref, currentUrl).href; } catch { /* fall through */ }
+    try {
+      const url = new URL(directHref, currentUrl);
+      const base = new URL(currentUrl);
+      if (url.origin === base.origin && url.pathname === base.pathname) {
+        return requireDoubanUrl(url.href, allowedHosts);
+      }
+    } catch { /* fall through */ }
   }
 
   let currentStart: number;

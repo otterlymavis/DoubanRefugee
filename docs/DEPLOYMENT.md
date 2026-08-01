@@ -1,10 +1,13 @@
 # Deployment
 
-The core tool is static. There is no backend to deploy.
+The web app is local-first, but it is not a pure static export. The Next.js app
+includes local Node route handlers for optional web scraping, enrichment, and
+Notion sync. Keep that server on a trusted local machine if you paste Douban
+cookies or Notion tokens into the app.
 
 ## Web
 
-Build the static web app:
+Build the Next.js app:
 
 ```bash
 cd frontend
@@ -12,8 +15,14 @@ npm ci
 npm run build
 ```
 
-The Next.js app uses `output: "export"`, so it can be hosted on any static host
-or opened through the development server for local use.
+Run it locally with:
+
+```bash
+npm run start
+```
+
+For development, use `npm run dev`. Static-only hosting will not support the
+`/api/*` routes used by web scraping, enrichment, or Notion sync.
 
 ## Extension
 

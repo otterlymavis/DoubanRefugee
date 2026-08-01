@@ -162,7 +162,7 @@
     "message": "已下载 douban-refugee-import.json。"
   },
   "copiedStatusJson": {
-    "message": "账号备份 JSON 已复制到剪贴板。请粘贴到本地应用的账号备份导入。"
+    "message": "账号备份 JSON 已复制到剪贴板。请粘贴到本地 Web 应用的账号备份导入。"
   },
   "downloadedStatusJson": {
     "message": "已下载 douban-refugee-account-backup.json。"

@@ -4,19 +4,23 @@ DoubanRefugee is local-only by design.
 
 ## Defaults
 
-- No backend.
+- No hosted backend.
 - No account.
 - No Douban password storage.
 - No Letterboxd, Goodreads, RateYourMusic, Filmarks, or Notion password
   storage.
 - No destination-site login proxy.
-- No server-side scraping. Scraping runs only in the user's browser tab.
+- No hosted server-side scraping. Extension scraping runs in the user's browser
+  tab; web-app scraping runs through local Next.js route handlers on the
+  machine running the app.
 - No remote database.
 - No telemetry.
 
 ## Storage
 
 - The web app stores the working library in browser `localStorage`.
+- The web app keeps Douban cookies and Notion tokens in memory and sends them
+  only in local request bodies when using optional web scraping or Notion sync.
 - The mobile app stores the working library in device local storage.
 - The extension extracts the active page or paginated Douban history pages using
   the user's existing browser session, then creates JSON for the user.

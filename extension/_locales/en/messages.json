@@ -162,7 +162,7 @@
     "message": "Downloaded douban-refugee-import.json."
   },
   "copiedStatusJson": {
-    "message": "Copied account backup JSON to clipboard. Paste it into the local app's Account Backup import."
+    "message": "Copied account backup JSON to clipboard. Paste it into the local web app's Account Backup import."
   },
   "downloadedStatusJson": {
     "message": "Downloaded douban-refugee-account-backup.json."

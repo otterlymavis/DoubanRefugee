@@ -161,12 +161,19 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Language>("en");
 
   useEffect(() => {
-    const saved = localStorage.getItem("douban_refugee_lang");
-    if (saved === "zh" || saved === "en") {
-      setLangState(saved);
-    } else if (navigator.language.startsWith("zh")) {
-      setLangState("zh");
-    }
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const saved = localStorage.getItem("douban_refugee_lang");
+      if (saved === "zh" || saved === "en") {
+        setLangState(saved);
+      } else if (navigator.language.startsWith("zh")) {
+        setLangState("zh");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const setLang = (l: Language) => {

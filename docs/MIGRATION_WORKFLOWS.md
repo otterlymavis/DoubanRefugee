@@ -86,6 +86,6 @@ Goodreads, RateYourMusic, Filmarks, or Notion credentials.
 
 ## Mobile
 
-1. Paste extension JSON or backup JSON into the mobile app.
+1. Paste extension media-history JSON into the mobile app.
 2. Store the library locally on device.
 3. Share destination CSV or backup JSON output.

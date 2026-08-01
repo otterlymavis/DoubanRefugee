@@ -4,7 +4,7 @@ DoubanRefugee is a local-only migration tool for scraping a Douban user's movie,
 book, or music history, then converting completed and wanted items into transfer
 files for Letterboxd and other tracking sites.
 
-No backend. No database. No account connection layer. No hosting bill.
+No hosted backend. No database. No account connection layer. No hosting bill.
 
 ## What It Does
 
@@ -54,7 +54,7 @@ Current destination support:
 ## Repository Layout
 
 ```text
-frontend/      Static Next.js local web app
+frontend/      Local Next.js web app with optional local API routes
 extension/     Manifest V3 Douban JSON extractor
 mobile/        Expo React Native local app for Android and iOS
 docs/          Architecture, privacy, and local testing notes
@@ -70,8 +70,9 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000`. This is the local web app address, not an API
-base URL. No backend URL is needed.
+Open `http://localhost:3000`. This is the local web app address. The app uses
+local Next.js API routes for optional web scraping, enrichment, and Notion sync,
+so keep it on a trusted local machine if you paste cookies or tokens.
 
 Extension:
 

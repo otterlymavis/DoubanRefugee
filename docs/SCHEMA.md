@@ -118,6 +118,7 @@ supported entry types into the same `entries` array.
             }
           ],
           "errors": ["event p1: HTTP 403"],
+          "partial": true,
           "scraped_at": "2026-05-28T12:00:00.000Z"
         }
       }
@@ -134,10 +135,11 @@ local library.
 `album`, `photo`, `doulist`, `profile`, `relationship`, `event`, `note`,
 `topic`, or `unknown`. Entries may include `metadata.backup_run` with the
 selected sections, page range, user id, scrape timestamp, scraped page list, and
-per-page errors. The web app's JSON export also rolls these run details up into
-`source_profile.backup_runs`, `source_profile.scraped_pages`, and
-`source_profile.errors` so external importers can audit partial failures without
-reading every entry. The web app can re-import this JSON, merge entries by
+per-page errors, plus `partial: true` when any requested page or section failed.
+The web app's JSON export also rolls these run details up into
+`source_profile.backup_runs`, `source_profile.scraped_pages`,
+`source_profile.errors`, and `source_profile.partial` so external importers can
+audit partial failures without reading every entry. The web app can re-import this JSON, merge entries by
 `entry_type/source_id`, and export a readable Markdown archive.
 
 Account backup importers should read account data from top-level `entries` or

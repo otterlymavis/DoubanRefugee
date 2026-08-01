@@ -1,13 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
-import { enrichSubject } from "@/lib/douban-scraper";
+import { DoubanInputError, enrichSubject } from "@/lib/douban-scraper";
 import type { MediaType } from "@/lib/local-export";
 
 export const runtime = "nodejs";
 
-export async function GET(request: NextRequest) {
-  const sourceId = request.nextUrl.searchParams.get("sourceId");
-  const mediaType = (request.nextUrl.searchParams.get("mediaType") || "movie") as MediaType;
-  const cookie = request.nextUrl.searchParams.get("cookie") || undefined;
+export async function POST(request: NextRequest) {
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await request.json();
+    if (!isRequestBody(parsed)) {
+      return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 });
+    }
+    body = parsed;
+  } catch {
+    return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
+  }
+  const sourceId = typeof body.sourceId === "string" ? body.sourceId : "";
+  const mediaType = isMediaType(body.mediaType) ? body.mediaType : "movie";
+  const cookie = typeof body.cookie === "string" ? body.cookie : undefined;
 
   if (!sourceId) {
     return NextResponse.json({ error: "sourceId is required" }, { status: 400 });
@@ -19,7 +29,15 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Enrich failed" },
-      { status: 500 },
+      { status: error instanceof DoubanInputError ? 400 : 500 },
     );
   }
+}
+
+function isRequestBody(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function isMediaType(value: unknown): value is MediaType {
+  return value === "movie" || value === "book" || value === "music";
 }

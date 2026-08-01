@@ -91,8 +91,12 @@ export default function App() {
       setStatus("Paste JSON first.");
       return;
     }
-    importItems(parseJsonItems(jsonInput), "JSON");
-    setJsonInput("");
+    void act(async () => {
+      const incoming = parseJsonItems(jsonInput);
+      const nextItems = mergeItems(items, incoming);
+      await updateLibrary(nextItems, `Imported ${incoming.length} from JSON.`);
+      setJsonInput("");
+    });
   }
 
   function clearLibrary() {

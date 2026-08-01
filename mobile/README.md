@@ -6,7 +6,7 @@ history JSON and shares transfer files from the device.
 It supports:
 
 - Demo import with verified public Douban subject IDs.
-- Pasted scraped Douban JSON or backup JSON import.
+- Pasted scraped Douban media-history JSON import.
 - Local device library storage.
 - Letterboxd, Filmarks, Goodreads, RateYourMusic, and backup JSON exports
   through the OS share sheet.

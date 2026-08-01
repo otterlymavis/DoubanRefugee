@@ -5,6 +5,7 @@ const DEFAULTS = {
   webAppUrl: "http://localhost:3000"
 };
 const OLD_DEFAULT_BACKUP_TYPES = ["status", "diary", "review", "post", "reply", "album", "doulist", "profile", "event"];
+const MAX_ACCOUNT_BACKUP_PAGES = 200;
 
 let extractedPayload = undefined;
 
@@ -41,7 +42,22 @@ function showPreview(payload) {
 }
 
 function normalizeUrl(value) {
-  return (value || DEFAULTS.webAppUrl).replace(/\/+$/, "");
+  try {
+    const url = new URL(value || DEFAULTS.webAppUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return DEFAULTS.webAppUrl;
+    return url.href.replace(/\/+$/, "");
+  } catch {
+    return DEFAULTS.webAppUrl;
+  }
+}
+
+function isDoubanPageUrl(value) {
+  try {
+    const { hostname, protocol } = new URL(value);
+    return protocol === "https:" && (hostname === "douban.com" || hostname.endsWith(".douban.com"));
+  } catch {
+    return false;
+  }
 }
 
 function sameStringSet(left, right) {
@@ -96,11 +112,15 @@ function normalizePage(value) {
   return String(Math.max(1, Math.floor(parsed)));
 }
 
+function normalizeAccountBackupEndPage(startPage, endPage) {
+  return Math.min(Math.max(startPage, endPage), startPage + MAX_ACCOUNT_BACKUP_PAGES - 1);
+}
+
 async function scrapeHistory() {
   await saveSettings();
   const tab = await getActiveTab();
 
-  if (!tab.url || !tab.url.includes("douban.com")) {
+  if (!tab.url || !isDoubanPageUrl(tab.url)) {
     throw new Error(chrome.i18n.getMessage("errorOpenHistory"));
   }
 
@@ -147,12 +167,13 @@ async function scrapeAccountBackup() {
   await saveSettings();
   const tab = await getActiveTab();
 
-  if (!tab.url || !tab.url.includes("douban.com")) {
+  if (!tab.url || !isDoubanPageUrl(tab.url)) {
     throw new Error(chrome.i18n.getMessage("errorOpenStatuses"));
   }
 
   const startPage = Number(normalizePage(statusStartPageInput.value));
-  const endPage = Math.max(startPage, Number(normalizePage(statusEndPageInput.value)));
+  const requestedEndPage = Number(normalizePage(statusEndPageInput.value));
+  const endPage = normalizeAccountBackupEndPage(startPage, requestedEndPage);
   statusStartPageInput.value = String(startPage);
   statusEndPageInput.value = String(endPage);
   activeStatusRequestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -185,7 +206,8 @@ async function scrapeAccountBackup() {
         end_page: response.end_page,
         pages: response.pages || [],
         errors: response.errors || [],
-        cancelled: Boolean(response.cancelled)
+        cancelled: Boolean(response.cancelled),
+        partial: Boolean(response.partial)
       }
     },
     entries: response.entries || [],
@@ -197,7 +219,9 @@ async function scrapeAccountBackup() {
   statusDownloadButton.disabled = !hasStatuses;
   statusProgress.value = 100;
   const cancelNote = response.cancelled ? " (Cancelled)" : "";
-  setStatus(chrome.i18n.getMessage("doneStatuses", [String(statusPayload.entries.length), String(response.pages?.length || 0), cancelNote]));
+  const partialNote = response.partial ? " (Partial)" : "";
+  const errorNote = response.errors?.length ? ` (${response.errors.length} warning${response.errors.length === 1 ? "" : "s"})` : "";
+  setStatus(chrome.i18n.getMessage("doneStatuses", [String(statusPayload.entries.length), String(response.pages?.length || 0), `${cancelNote}${partialNote}${errorNote}`]));
   showPreview({
     page: response.page,
     scraped_pages: response.pages?.length || 0,

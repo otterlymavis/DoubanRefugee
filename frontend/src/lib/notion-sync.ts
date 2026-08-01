@@ -3,8 +3,11 @@ import type { CanonicalMedia } from "./local-export";
 const NOTION_VERSION = "2022-06-28";
 const BASE = "https://api.notion.com/v1";
 
-export type SyncResult = { created: number; updated: number; failed: number };
+export type SyncError = { key: string; title: string; message: string };
+export type SyncResult = { created: number; updated: number; failed: number; errors: SyncError[] };
 export type DatabaseInfo = { id: string; name: string };
+const MAX_SYNC_ERRORS = 10;
+const NOTION_TEXT_LIMIT = 2000;
 
 async function notionFetch(
   path: string,
@@ -57,12 +60,14 @@ export async function syncLibrary(
 ): Promise<SyncResult> {
   const id = normaliseDatabaseId(databaseId);
   const existing = await indexExistingPages(token, id);
-  const result: SyncResult = { created: 0, updated: 0, failed: 0 };
+  const result: SyncResult = { created: 0, updated: 0, failed: 0, errors: [] };
 
-  for (const item of items) {
-    const key = `${item.media_type}:${item.source_id}:${item.collection_status || "item"}`;
-    const props = buildProperties(item, includeReviews);
+  for (const [index, item] of items.entries()) {
+    let key = `malformed:item:${index}`;
     try {
+      assertSyncableItem(item);
+      key = itemKey(item);
+      const props = buildProperties(item, includeReviews);
       const pageId = existing.get(key);
       if (pageId) {
         await notionFetch(`/pages/${pageId}`, token, "PATCH", { properties: props });
@@ -74,8 +79,15 @@ export async function syncLibrary(
         });
         result.created++;
       }
-    } catch {
+    } catch (error) {
       result.failed++;
+      if (result.errors.length < MAX_SYNC_ERRORS) {
+        result.errors.push({
+          key,
+          title: safeTitleFor(item),
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     // stay under Notion's 3 req/s average
     await new Promise((r) => setTimeout(r, 340));
@@ -105,7 +117,7 @@ async function indexExistingPages(token: string, databaseId: string): Promise<Ma
 
     for (const page of res.results) {
       const key = page.properties?.["Douban Key"]?.rich_text?.[0]?.plain_text;
-      if (key) map.set(key, page.id);
+      if (key) map.set(normaliseItemKey(key), page.id);
     }
 
     cursor = res.has_more && res.next_cursor ? res.next_cursor : undefined;
@@ -115,15 +127,15 @@ async function indexExistingPages(token: string, databaseId: string): Promise<Ma
 }
 
 function buildProperties(item: CanonicalMedia, includeReviews: boolean): Record<string, unknown> {
-  const title = item.titles.en || item.titles.original || item.titles.zh || item.source_id;
-  const key = `${item.media_type}:${item.source_id}:${item.collection_status || "item"}`;
+  const title = notionText(titleFor(item));
+  const key = itemKey(item);
 
   const props: Record<string, unknown> = {
     Name: { title: [{ text: { content: title } }] },
     "Douban Key": { rich_text: [{ text: { content: key } }] },
     "Douban ID": { rich_text: [{ text: { content: item.source_id } }] },
     "Media Type": { select: { name: item.media_type } },
-    "Collection Status": { select: { name: item.collection_status || "unknown" } },
+    "Collection Status": { select: { name: item.collection_status || "completed" } },
   };
 
   if (item.rating?.value != null) props["Rating"] = { number: item.rating.value };
@@ -133,7 +145,7 @@ function buildProperties(item: CanonicalMedia, includeReviews: boolean): Record<
   if (date) props["Date"] = { date: { start: date } };
 
   if (includeReviews && item.review) {
-    props["Review"] = { rich_text: [{ text: { content: item.review.slice(0, 2000) } }] };
+    props["Review"] = { rich_text: [{ text: { content: notionText(item.review) } }] };
   }
 
   if (item.source_url) props["Douban URL"] = { url: item.source_url };
@@ -145,6 +157,48 @@ function buildProperties(item: CanonicalMedia, includeReviews: boolean): Record<
   }
 
   return props;
+}
+
+function titleFor(item: CanonicalMedia) {
+  return item.titles.en || item.titles.original || item.titles.zh || item.source_id;
+}
+
+function safeTitleFor(item: CanonicalMedia) {
+  try {
+    return titleFor(item);
+  } catch {
+    return typeof item === "object" && item && "source_id" in item && typeof item.source_id === "string" ? item.source_id : "Unknown item";
+  }
+}
+
+function itemKey(item: CanonicalMedia) {
+  return `${item.media_type}:${item.source_id}:${statusKey(item.collection_status)}`;
+}
+
+function assertSyncableItem(item: CanonicalMedia) {
+  if (
+    !item ||
+    typeof item !== "object" ||
+    typeof item.source_id !== "string" ||
+    !item.source_id ||
+    (item.media_type !== "movie" && item.media_type !== "book" && item.media_type !== "music") ||
+    !item.titles ||
+    typeof item.titles !== "object"
+  ) {
+    throw new Error("Malformed media item.");
+  }
+}
+
+function statusKey(status: CanonicalMedia["collection_status"]) {
+  return status === "watchlist" || status === "watching" ? status : "completed";
+}
+
+function normaliseItemKey(key: string) {
+  return key.replace(/:(item|watched)$/, ":completed");
+}
+
+function notionText(value: string) {
+  return value.slice(0, NOTION_TEXT_LIMIT);
 }
 
 function normaliseDatabaseId(raw: string): string {

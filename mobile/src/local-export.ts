@@ -30,14 +30,16 @@ export type ExportFile = {
 export function mergeItems(existing: CanonicalMedia[], incoming: CanonicalMedia[]) {
   const bySource = new Map(existing.map(normalizeItem).map((item) => [sourceKey(item), item]));
   for (const item of incoming) {
-    bySource.set(sourceKey(item), normalizeItem(item));
+    const normalized = normalizeItem(item);
+    const key = sourceKey(normalized);
+    bySource.set(key, mergeSameSourceItem(bySource.get(key), normalized));
   }
   return Array.from(bySource.values()).sort(compareMedia);
 }
 
 export function parseJsonItems(value: string): CanonicalMedia[] {
   const parsed = JSON.parse(value);
-  const items = Array.isArray(parsed) ? parsed : parsed.items;
+  const items = Array.isArray(parsed) ? parsed : isRecord(parsed) ? parsed.items : undefined;
   if (!Array.isArray(items)) {
     throw new Error("JSON must be an array of media items or an object with an items array.");
   }
@@ -161,36 +163,115 @@ function csvCell(value: string | number) {
 }
 
 function normalizeItem(item: CanonicalMedia): CanonicalMedia {
-  if (!item.source_id || !item.media_type) {
+  if (!item.source_id) {
     throw new Error("Every item needs source_id and media_type.");
   }
+  const mediaType = normalizeMediaType(item.media_type);
+  if (!mediaType) {
+    throw new Error("Every item needs a supported media_type: movie, book, or music.");
+  }
   return {
-    media_type: item.media_type,
+    media_type: mediaType,
     source_platform: "douban",
     source_id: String(item.source_id),
-    source_url: item.source_url || undefined,
-    poster_url: item.poster_url || undefined,
+    source_url: urlString(item.source_url),
+    poster_url: urlString(item.poster_url),
     collection_status: normalizeCollectionStatus(item.collection_status),
-    titles: item.titles || {},
-    year: item.year,
-    release_date: item.release_date || null,
-    creators: item.creators || [],
-    countries: item.countries || [],
-    rating: item.rating || null,
-    review: item.review || null,
-    marked_date: item.marked_date || null,
-    consumed_date: item.consumed_date || null,
-    tags: item.tags || [],
-    external_ids: item.external_ids || {},
+    titles: stringRecord(item.titles),
+    year: yearNumber(item.year),
+    release_date: stringOrNull(item.release_date),
+    creators: stringArray(item.creators),
+    countries: stringArray(item.countries),
+    rating: ratingObject(item.rating),
+    review: stringOrNull(item.review),
+    marked_date: isoDateOrNull(item.marked_date),
+    consumed_date: isoDateOrNull(item.consumed_date),
+    tags: stringArray(item.tags),
+    external_ids: stringRecord(item.external_ids),
   };
 }
 
 function sourceKey(item: CanonicalMedia) {
-  return `${item.media_type}:${item.source_platform}:${item.source_id}:${item.collection_status || "item"}`;
+  return `${item.media_type}:${item.source_platform}:${item.source_id}:${statusKey(item.collection_status)}`;
+}
+
+function mergeSameSourceItem(existing: CanonicalMedia | undefined, incoming: CanonicalMedia): CanonicalMedia {
+  if (!existing || incoming.collection_status) return incoming;
+  if (!existing.collection_status) return incoming;
+  return { ...incoming, collection_status: existing.collection_status };
 }
 
 function normalizeCollectionStatus(status: CanonicalMedia["collection_status"]) {
-  return status === "watched" ? "completed" : status;
+  if (status === "watched") return "completed";
+  return status === "completed" || status === "watchlist" || status === "watching" ? status : undefined;
+}
+
+function statusKey(status: CanonicalMedia["collection_status"]) {
+  return status === "watchlist" || status === "watching" ? status : "completed";
+}
+
+function normalizeMediaType(value: unknown): MediaType | undefined {
+  return value === "movie" || value === "book" || value === "music" ? value : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function stringArray(value: unknown) {
+  return Array.isArray(value) ? value.map(String).filter(Boolean) : [];
+}
+
+function stringRecord(value: unknown) {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value)
+      .map(([key, entry]) => [key, stringValue(entry)] as const)
+      .filter(([, entry]) => entry),
+  );
+}
+
+function stringValue(value: unknown) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function stringOrNull(value: unknown) {
+  return stringValue(value) || null;
+}
+
+function urlString(value: unknown) {
+  const text = stringValue(value);
+  if (!text) return undefined;
+  try {
+    const parsed = new URL(text);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function yearNumber(value: unknown) {
+  if (value === null || value === undefined || value === "") return undefined;
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 1000 && number <= 9999 ? number : undefined;
+}
+
+function finiteNumber(value: unknown) {
+  if (typeof value === "string" && value.trim() === "") return undefined;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+function ratingObject(value: unknown) {
+  if (!isRecord(value)) return null;
+  const rating = finiteNumber(value.value);
+  const scale = finiteNumber(value.scale);
+  return rating === undefined ? null : { value: rating, scale: scale ?? 5 };
+}
+
+function isoDateOrNull(value: unknown) {
+  const text = stringValue(value);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null;
 }
 
 function compareMedia(a: CanonicalMedia, b: CanonicalMedia) {
@@ -219,5 +300,5 @@ function scopedItems(items: CanonicalMedia[], destination: Destination, mediaTyp
   if (destination === "letterboxd-watchlist") {
     return typed.filter((item) => item.media_type === "movie" && item.collection_status === "watchlist");
   }
-  return typed.filter((item) => item.collection_status !== "watchlist");
+  return typed.filter((item) => item.collection_status === undefined || item.collection_status === "completed" || item.collection_status === "watched");
 }

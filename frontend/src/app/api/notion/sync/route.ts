@@ -6,14 +6,22 @@ export const runtime = "nodejs";
 export const maxDuration = 300; // 5 minutes for large libraries
 
 export async function POST(request: NextRequest) {
-  const { token, databaseId, items, includeReviews } = (await request.json()) as {
-    token: string;
-    databaseId: string;
-    items: CanonicalMedia[];
-    includeReviews: boolean;
-  };
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await request.json();
+    if (!isRequestBody(parsed)) {
+      return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 });
+    }
+    body = parsed;
+  } catch {
+    return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
+  }
+  const token = typeof body.token === "string" ? body.token : "";
+  const databaseId = typeof body.databaseId === "string" ? body.databaseId : "";
+  const items = Array.isArray(body.items) ? body.items as CanonicalMedia[] : undefined;
+  const includeReviews = Boolean(body.includeReviews);
 
-  if (!token || !databaseId || !Array.isArray(items)) {
+  if (!token || !databaseId || !items) {
     return NextResponse.json({ error: "token, databaseId, and items are required" }, { status: 400 });
   }
 
@@ -26,4 +34,8 @@ export async function POST(request: NextRequest) {
       { status: 500 },
     );
   }
+}
+
+function isRequestBody(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }

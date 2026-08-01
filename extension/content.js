@@ -3,6 +3,7 @@ if (window.__doubanRefugeeContentScriptLoaded) return;
 window.__doubanRefugeeContentScriptLoaded = true;
 
 const MAX_SCRAPE_PAGES = 200;
+const MAX_ACCOUNT_BACKUP_PAGES = 200;
 const PAGE_DELAY_MS = 500;
 
 function compact(value) {
@@ -23,8 +24,8 @@ function absoluteUrl(href, baseUrl = window.location.href) {
 
 function isDoubanUrl(url) {
   try {
-    const { hostname } = new URL(url);
-    return hostname === "douban.com" || hostname.endsWith(".douban.com");
+    const { hostname, protocol } = new URL(url);
+    return protocol === "https:" && (hostname === "douban.com" || hostname.endsWith(".douban.com"));
   } catch {
     return false;
   }
@@ -45,12 +46,24 @@ function detectCollectionStatus(url = window.location.href) {
   try {
     const { pathname } = new URL(url);
     if (/\/people\/[^/]+\/wish\/?/.test(pathname)) return "watchlist";
-    if (/\/people\/[^/]+\/do\/?/.test(pathname)) return "watching";
     if (/\/people\/[^/]+\/collect\/?/.test(pathname)) return "completed";
   } catch {
     return undefined;
   }
   return undefined;
+}
+
+function isSupportedHistoryUrl(url = window.location.href) {
+  return Boolean(userIdFromPeopleUrl(url) && detectCollectionStatus(url));
+}
+
+function isSupportedAccountBackupUrl(url = window.location.href) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname === "www.douban.com" && Boolean(accountUserIdFromPath(parsed.pathname));
+  } catch {
+    return false;
+  }
 }
 
 const DOUBAN_MEDIA_HOSTS = {
@@ -67,6 +80,29 @@ function userIdFromPeopleUrl(url = window.location.href) {
     return "";
   }
 }
+
+function accountUserIdFromPath(pathname) {
+  const match = pathname.match(/^\/people\/([^/]+)(?:\/([^/?#]+)(?:\/([^/?#]+))?)?\/?$/);
+  if (!match || match[1] === "status") return "";
+  const section = match[2] || "";
+  const subSection = match[3] || "";
+  if (!section) return match[1];
+  if (section === "doulists" && subSection === "all") return match[1];
+  return !subSection && SUPPORTED_ACCOUNT_PATHS.has(section) ? match[1] : "";
+}
+
+const SUPPORTED_ACCOUNT_PATHS = new Set([
+  "statuses",
+  "notes",
+  "reviews",
+  "discussion",
+  "comments",
+  "photos",
+  "doulists",
+  "contacts",
+  "rev_contacts",
+  "events",
+]);
 
 function userSectionStarts(currentUrl = window.location.href, mediaType = detectMediaType(currentUrl)) {
   const host = DOUBAN_MEDIA_HOSTS[mediaType];
@@ -379,6 +415,10 @@ async function scrapeSection(root, limit, seenUrls, bySource, pages, mediaType) 
 }
 
 async function scrapeDoubanHistory({ mediaType, maxPages }) {
+  if (!isSupportedHistoryUrl()) {
+    throw new Error("Open a Douban people collect/wish page before scraping history.");
+  }
+
   if (mediaType === "all") {
     const bySource = new Map();
     const pages = [];
@@ -517,7 +557,7 @@ function extractSingleDoubanStatus(root, pageUrl = window.location.href) {
 
   const timeElement = root.querySelector(".created_at, .lnk-time, a[href*='/status/']");
   const author = authorFromElement(root.querySelector(".lnk-people, .user-name, a[href*='/people/']"));
-  const sourceUrl = timeElement?.href ? absoluteUrl(timeElement.href, pageUrl) : `${pageUrl.replace(/[?#].*$/, "")}/status/${sourceId}/`;
+  const sourceUrl = timeElement?.href ? absoluteUrl(timeElement.href, pageUrl) : statusUrlFor(sourceId, pageUrl);
   const content = cleanStatusContent(
     firstText(root, [
       ".status-saying blockquote p",
@@ -580,12 +620,15 @@ function userNameFromStatusPage(documentLike = document, pageUrl = window.locati
   return compact(documentLike.querySelector("h1, .info h1")?.textContent || "") || pageUrl.match(/\/people\/([^/]+)/)?.[1] || "Douban user";
 }
 
+function statusUrlFor(sourceId, pageUrl = window.location.href) {
+  const userId = pageUrl.match(/\/people\/([^/]+)/)?.[1] || pageOwnerId(pageUrl);
+  return userId ? `https://www.douban.com/people/${encodeURIComponent(userId)}/status/${sourceId}/` : "";
+}
+
 function pageOwnerId(url = window.location.href) {
   try {
     const parsed = new URL(url);
-    const people = parsed.pathname.match(/\/people\/([^/]+)/)?.[1];
-    if (people) return people;
-    return compact(document.querySelector("a[href*='/people/']")?.href?.match(/\/people\/([^/]+)/)?.[1] || "");
+    return accountUserIdFromPath(parsed.pathname);
   } catch {
     return "";
   }
@@ -600,7 +643,7 @@ function statusPageUrl(pageNumber, currentUrl = window.location.href) {
 function accountBackupStartUrl(backupType, pageNumber, currentUrl = window.location.href) {
   if (backupType === "current") return currentUrl;
   const userId = pageOwnerId(currentUrl);
-  if (!userId) return currentUrl;
+  if (!userId) throw new Error("Open a Douban profile or account section page first.");
   const start = Math.max(0, (pageNumber - 1) * 10);
   if (backupType === "profile") return `https://www.douban.com/people/${encodeURIComponent(userId)}/`;
   if (backupType === "status") {
@@ -636,7 +679,7 @@ function statusPageNumber(url = window.location.href) {
 
 async function scrapeDoubanStatuses({ startPage, endPage, requestId }) {
   const start = Math.max(1, Math.floor(Number(startPage) || statusPageNumber()));
-  const end = Math.max(start, Math.floor(Number(endPage) || start));
+  const end = normalizedAccountBackupEndPage(start, endPage);
   const bySource = new Map();
   const pages = [];
   let cancelled = false;
@@ -651,7 +694,7 @@ async function scrapeDoubanStatuses({ startPage, endPage, requestId }) {
     chrome.runtime.sendMessage({
       type: "DOUBAN_REFUGEE_STATUS_PROGRESS",
       requestId,
-      page: pageNumber,
+      page: pageNumber - start + 1,
       total: end - start + 1,
       status_count: statuses.length,
     }).catch(() => {});
@@ -668,6 +711,7 @@ async function scrapeDoubanStatuses({ startPage, endPage, requestId }) {
     statuses: Array.from(bySource.values()),
     pages,
     cancelled,
+    partial: cancelled,
     user_name: userNameFromStatusPage(),
     start_page: start,
     end_page: end,
@@ -832,14 +876,16 @@ function extractListBackupEntries(documentLike = document, pageUrl = window.loca
   return Array.from(bySource.values());
 }
 
-function attachBackupRun(entries, { selectedTypes, startPage, endPage, pages = [], errors = [] }) {
+function attachBackupRun(entries, { selectedTypes, startPage, endPage, pages = [], errors = [], partial = false }) {
+  const normalizedErrors = normalizeBackupErrors(errors);
   const backupRun = {
     user_id: pageOwnerId(),
     selected_sections: selectedTypes,
     start_page: startPage,
     end_page: endPage,
     scraped_pages: pages,
-    errors: errors.map((error) => typeof error === "string" ? error : `${error?.backup_type || "section"}: ${error?.error || String(error)}`),
+    errors: normalizedErrors,
+    partial,
     scraped_at: new Date().toISOString(),
   };
   return entries.map((entry) => ({
@@ -851,7 +897,14 @@ function attachBackupRun(entries, { selectedTypes, startPage, endPage, pages = [
   }));
 }
 
+function normalizeBackupErrors(errors) {
+  return errors.map((error) => typeof error === "string" ? error : `${error?.backup_type || "section"}: ${error?.error || String(error)}`);
+}
+
 async function scrapeDoubanAccountBackup({ backupType = "all", backupTypes, startPage, endPage, requestId }) {
+  if (backupType !== "current" && !isSupportedAccountBackupUrl()) {
+    throw new Error("Open a Douban profile or account section page first.");
+  }
   const selectedTypes = Array.isArray(backupTypes) && backupTypes.length ? backupTypes : (backupType === "all" ? ["status", "diary", "review", "post", "reply", "album", "doulist", "profile", "relationship", "event"] : [backupType]);
 
   if (selectedTypes.length > 1) {
@@ -859,6 +912,7 @@ async function scrapeDoubanAccountBackup({ backupType = "all", backupTypes, star
     const pages = [];
     const errors = [];
     let cancelled = false;
+    let partial = false;
     for (const type of selectedTypes) {
       try {
         const result = await scrapeDoubanAccountBackup({ backupType: type, startPage, endPage, requestId });
@@ -866,46 +920,42 @@ async function scrapeDoubanAccountBackup({ backupType = "all", backupTypes, star
           const typedEntry = {
             ...entry,
             entry_type: entry.entry_type || type,
-            metadata: {
-              ...(entry.metadata || {}),
-              backup_run: {
-                selected_sections: selectedTypes,
-                start_page: startPage,
-                end_page: endPage,
-                scraped_at: new Date().toISOString(),
-              },
-            },
           };
           bySource.set(`${typedEntry.entry_type}:${typedEntry.source_id}`, typedEntry);
         }
         pages.push(...(result.pages || []).map((page) => ({ ...page, backup_type: type })));
+        errors.push(...(result.errors || []).map((error) => ({ backup_type: type, error })));
         cancelled = cancelled || Boolean(result.cancelled);
+        partial = partial || Boolean(result.partial) || Boolean(result.cancelled);
       } catch (error) {
         errors.push({ backup_type: type, error: error instanceof Error ? error.message : String(error) });
+        partial = true;
       }
       if (cancelled) break;
       await delay(PAGE_DELAY_MS);
     }
     const normalizedStart = Math.max(1, Math.floor(Number(startPage) || 1));
-    const normalizedEnd = Math.max(normalizedStart, Math.floor(Number(endPage) || normalizedStart));
+    const normalizedEnd = normalizedAccountBackupEndPage(normalizedStart, endPage);
     const entries = attachBackupRun(Array.from(bySource.values()), {
       selectedTypes,
       startPage: normalizedStart,
       endPage: normalizedEnd,
       pages,
       errors,
+      partial,
     });
     return {
       entries,
       statuses: entries,
       pages,
       cancelled,
+      partial,
       user_name: userNameFromStatusPage(),
       start_page: normalizedStart,
       end_page: normalizedEnd,
       backup_type: "all",
       backup_types: selectedTypes,
-      errors,
+      errors: normalizeBackupErrors(errors),
     };
   }
 
@@ -916,22 +966,32 @@ async function scrapeDoubanAccountBackup({ backupType = "all", backupTypes, star
       startPage: result.start_page,
       endPage: result.end_page,
       pages: result.pages,
+      partial: Boolean(result.partial) || Boolean(result.cancelled),
     });
     return { ...result, entries, statuses: entries, backup_type: "status" };
   }
 
   const start = Math.max(1, Math.floor(Number(startPage) || 1));
-  const end = backupType === "current" || backupType === "profile" ? start : Math.max(start, Math.floor(Number(endPage) || start));
+  const end = backupType === "current" || backupType === "profile" ? start : normalizedAccountBackupEndPage(start, endPage);
   const bySource = new Map();
   const pages = [];
+  const errors = [];
   let cancelled = false;
+  let partial = false;
   const startUrls = accountBackupStartUrls(backupType, start);
   const totalPages = (end - start + 1) * startUrls.length;
   let completedPages = 0;
 
   for (const startUrl of startUrls) {
     let nextUrl = startUrl;
+    const seenUrls = new Set();
     for (let pageNumber = start; pageNumber <= end && nextUrl; pageNumber += 1) {
+      if (seenUrls.has(nextUrl)) {
+        errors.push(`Stopped ${backupType}: Douban returned a repeated next page (${nextUrl}).`);
+        partial = true;
+        break;
+      }
+      seenUrls.add(nextUrl);
       const documentLike = nextUrl === window.location.href ? document : await fetchDoubanDocument(nextUrl);
       const entries = extractListBackupEntries(documentLike, nextUrl, backupType);
       for (const entry of entries) bySource.set(`${entry.entry_type}:${entry.source_id}`, entry);
@@ -949,6 +1009,7 @@ async function scrapeDoubanAccountBackup({ backupType = "all", backupTypes, star
       const stop = await chrome.storage.local.get({ statusScrapeCancelRequestId: "" });
       if (stop.statusScrapeCancelRequestId === requestId) {
         cancelled = true;
+        partial = true;
         break;
       }
 
@@ -965,17 +1026,26 @@ async function scrapeDoubanAccountBackup({ backupType = "all", backupTypes, star
     startPage: start,
     endPage: end,
     pages,
+    errors,
+    partial,
   });
   return {
     entries,
     statuses: entries,
     pages,
     cancelled,
+    partial,
     user_name: userNameFromStatusPage(),
     start_page: start,
     end_page: end,
     backup_type: backupType,
+    errors,
   };
+}
+
+function normalizedAccountBackupEndPage(startPage, endPage) {
+  const requestedEnd = Math.max(startPage, Math.floor(Number(endPage) || startPage));
+  return Math.min(requestedEnd, startPage + MAX_ACCOUNT_BACKUP_PAGES - 1);
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

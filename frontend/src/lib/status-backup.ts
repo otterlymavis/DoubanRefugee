@@ -84,7 +84,7 @@ export function saveStatuses(statuses: DoubanStatus[]) {
 
 export function parseStatusJson(value: string): DoubanStatus[] {
   const parsed = JSON.parse(value);
-  const statuses = Array.isArray(parsed) ? parsed : parsed.entries || parsed.statuses;
+  const statuses = Array.isArray(parsed) ? parsed : isRecord(parsed) ? parsed.entries || parsed.statuses : undefined;
   if (!Array.isArray(statuses)) {
     throw new Error("Account backup JSON must be an array or an object with an entries/statuses array.");
   }
@@ -120,6 +120,7 @@ export function renderStatusBackupJson(statuses: DoubanStatus[]): StatusBackupFi
   const runMetadata = uniqueObjects(statuses.map((status) => status.metadata?.backup_run).filter(isBackupRunMetadata));
   const scrapedPages = uniqueObjects(runMetadata.flatMap((run) => Array.isArray(run.scraped_pages) ? run.scraped_pages : []));
   const errors = Array.from(new Set(runMetadata.flatMap((run) => Array.isArray(run.errors) ? run.errors.map(String) : []))).sort();
+  const partial = runMetadata.some((run) => run.partial === true);
 
   return {
     filename: "douban-account-backup.json",
@@ -133,6 +134,7 @@ export function renderStatusBackupJson(statuses: DoubanStatus[]): StatusBackupFi
         backup_runs: runMetadata,
         scraped_pages: scrapedPages,
         errors,
+        partial,
       },
       entries: statuses,
       statuses,
@@ -199,28 +201,28 @@ function normalizeStatus(status: DoubanStatus): DoubanStatus {
   return compactObject({
     source_platform: "douban",
     source_id: String(status.source_id),
-    source_url: status.source_url || undefined,
-    entry_type: status.entry_type || "status",
-    status_type: status.status_type || undefined,
-    title: status.title || undefined,
+    source_url: stringOrUndefined(status.source_url),
+    entry_type: normalizeEntryType(status.entry_type),
+    status_type: stringOrUndefined(status.status_type),
+    title: stringOrUndefined(status.title),
     author: {
-      name: status.author?.name || "",
-      uid: status.author?.uid || undefined,
-      link: status.author?.link || undefined,
+      name: stringOrUndefined(status.author?.name) || "",
+      uid: stringOrUndefined(status.author?.uid),
+      link: stringOrUndefined(status.author?.link),
     },
-    created_at: status.created_at || undefined,
-    activity: status.activity || undefined,
-    rating: status.rating || undefined,
-    content: status.content || "",
-    images: status.images || [],
-    card: status.card || null,
-    topic: status.topic || null,
-    reshared_status: status.reshared_status || null,
-    comments: status.comments || [],
+    created_at: stringOrUndefined(status.created_at),
+    activity: stringOrUndefined(status.activity),
+    rating: stringOrUndefined(status.rating),
+    content: stringOrUndefined(status.content) || "",
+    images: statusImages(status.images),
+    card: statusCard(status.card),
+    topic: statusCard(status.topic),
+    reshared_status: resharedStatus(status.reshared_status),
+    comments: statusComments(status.comments),
     like_count: numberOrUndefined(status.like_count),
     reshare_count: numberOrUndefined(status.reshare_count),
     comment_count: numberOrUndefined(status.comment_count),
-    metadata: status.metadata || undefined,
+    metadata: isRecord(status.metadata) ? status.metadata : undefined,
   });
 }
 
@@ -307,13 +309,95 @@ function sourceKey(status: DoubanStatus) {
   return `${status.source_platform}:${status.entry_type || "status"}:${status.source_id}`;
 }
 
+function normalizeEntryType(value: unknown): DoubanBackupEntryType {
+  return (
+    value === "status" ||
+    value === "diary" ||
+    value === "review" ||
+    value === "post" ||
+    value === "reply" ||
+    value === "comment" ||
+    value === "album" ||
+    value === "photo" ||
+    value === "doulist" ||
+    value === "profile" ||
+    value === "relationship" ||
+    value === "event" ||
+    value === "note" ||
+    value === "topic" ||
+    value === "unknown"
+  ) ? value : "unknown";
+}
+
 function compareStatus(a: DoubanStatus, b: DoubanStatus) {
   return (b.created_at || "").localeCompare(a.created_at || "") || sourceKey(a).localeCompare(sourceKey(b));
 }
 
 function numberOrUndefined(value: unknown) {
+  if (value === null || value === undefined || value === "") return undefined;
+  if (typeof value === "string" && value.trim() === "") return undefined;
   const number = Number(value);
   return Number.isFinite(number) ? number : undefined;
+}
+
+function stringOrUndefined(value: unknown) {
+  if (typeof value === "string") return value.trim() || undefined;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return undefined;
+}
+
+function statusImages(value: unknown): StatusImage[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((image) => {
+    if (!isRecord(image)) return [];
+    const url = stringOrUndefined(image.url);
+    return url ? [{ url, alt: stringOrUndefined(image.alt) }] : [];
+  });
+}
+
+function statusCard(value: unknown): StatusCard | null {
+  if (!isRecord(value)) return null;
+  const card = {
+    title: stringOrUndefined(value.title),
+    url: stringOrUndefined(value.url),
+    description: stringOrUndefined(value.description),
+  };
+  return card.title || card.url || card.description ? card : null;
+}
+
+function statusComments(value: unknown): StatusComment[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((comment) => {
+    if (!isRecord(comment)) return [];
+    const content = stringOrUndefined(comment.content);
+    if (!content) return [];
+    const author = isRecord(comment.author) ? comment.author : {};
+    return [{
+      author: {
+        name: stringOrUndefined(author.name) || "",
+        uid: stringOrUndefined(author.uid),
+        link: stringOrUndefined(author.link),
+      },
+      content,
+    }];
+  });
+}
+
+function resharedStatus(value: unknown): DoubanStatus["reshared_status"] {
+  if (!isRecord(value)) return null;
+  const content = stringOrUndefined(value.content);
+  if (!content) return null;
+  const author = isRecord(value.author) ? value.author : {};
+  return {
+    author: {
+      name: stringOrUndefined(author.name) || "",
+      uid: stringOrUndefined(author.uid),
+      link: stringOrUndefined(author.link),
+    },
+    content,
+    source_url: stringOrUndefined(value.source_url),
+    created_at: stringOrUndefined(value.created_at),
+  };
 }
 
 function compactObject<T>(value: T): T {
@@ -328,6 +412,10 @@ function uniqueObjects<T>(values: T[]): T[] {
 
 function isBackupRunMetadata(value: unknown): value is BackupRunMetadata {
   return Boolean(value && typeof value === "object");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 function slugFor(value: string) {

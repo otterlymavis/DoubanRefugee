@@ -1,11 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
-import { scrapeDoubanPage } from "@/lib/douban-scraper";
+import { DoubanInputError, scrapeDoubanPage } from "@/lib/douban-scraper";
 
 export const runtime = "nodejs";
 
-export async function GET(request: NextRequest) {
-  const url = request.nextUrl.searchParams.get("url");
-  const cookie = request.nextUrl.searchParams.get("cookie") || undefined;
+export async function POST(request: NextRequest) {
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await request.json();
+    if (!isRequestBody(parsed)) {
+      return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 });
+    }
+    body = parsed;
+  } catch {
+    return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
+  }
+  const url = typeof body.url === "string" ? body.url : "";
+  const cookie = typeof body.cookie === "string" ? body.cookie : undefined;
 
   if (!url) {
     return NextResponse.json({ error: "url parameter is required" }, { status: 400 });
@@ -17,7 +27,11 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Scrape failed" },
-      { status: 500 },
+      { status: error instanceof DoubanInputError ? 400 : 500 },
     );
   }
+}
+
+function isRequestBody(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
