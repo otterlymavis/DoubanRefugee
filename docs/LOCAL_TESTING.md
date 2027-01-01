@@ -57,6 +57,8 @@ sheet.
 ```bash
 cd frontend
 npm run typecheck
+npm run lint
+npm run test:exports
 npm run build
 ```
 

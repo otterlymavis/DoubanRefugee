@@ -35,6 +35,7 @@ import {
   downloadFile,
   loadLibrary,
   mergeItems,
+  needsEnrichment,
   parseDoubanHtml,
   parseJsonItems,
   renderExport,
@@ -43,6 +44,7 @@ import {
 import { doubanAccountBackupPageUrls, doubanPageUrl } from "@/lib/douban-scraper";
 import type { AccountBackupType } from "@/lib/douban-scraper";
 import type { EnrichResult } from "@/lib/douban-scraper";
+import { type TransKey, useTranslation } from "@/lib/i18n";
 import type { SyncResult } from "@/lib/notion-sync";
 import {
   DoubanStatus,
@@ -58,7 +60,7 @@ import {
 type ExportTargetDef = {
   destination: Destination;
   label: string;
-  subtitle: string;
+  subtitle: TransKey;
   mediaType?: MediaType;
   icon: LucideIcon;
   iconClass: string;
@@ -80,27 +82,28 @@ type AccountBackupScrapedPage = {
   count: number;
 };
 
-const accountBackupOptions: Array<{ type: AccountBackupSelection; label: string }> = [
-  { type: "status", label: "Statuses" },
-  { type: "diary", label: "Diaries" },
-  { type: "review", label: "Reviews" },
-  { type: "post", label: "Posts" },
-  { type: "reply", label: "Replies" },
-  { type: "album", label: "Albums" },
-  { type: "doulist", label: "Doulists" },
-  { type: "profile", label: "Profile" },
-  { type: "relationship", label: "Follows" },
-  { type: "event", label: "Events" },
-];
+const sectionLabels: Record<AccountBackupSelection, TransKey> = {
+  status: "section_status",
+  diary: "section_diary",
+  review: "section_review",
+  post: "section_post",
+  reply: "section_reply",
+  album: "section_album",
+  doulist: "section_doulist",
+  profile: "section_profile",
+  relationship: "section_relationship",
+  event: "section_event",
+};
+const accountBackupOptions = Object.keys(sectionLabels) as AccountBackupSelection[];
 
 const exportTargets: ExportTargetDef[] = [
-  { destination: "letterboxd", label: "Letterboxd", subtitle: "watched", mediaType: "movie", icon: Clapperboard, iconClass: "text-emerald-600", importUrl: "https://letterboxd.com/import/" },
-  { destination: "letterboxd-watchlist", label: "Watchlist", subtitle: "want to see", mediaType: "movie", icon: Bookmark, iconClass: "text-emerald-500", importUrl: "https://letterboxd.com/watchlist/upload/" },
-  { destination: "goodreads", label: "Goodreads", subtitle: "books", mediaType: "book", icon: BookOpen, iconClass: "text-amber-600", importUrl: "https://www.goodreads.com/review/import" },
-  { destination: "rateyourmusic", label: "RYM", subtitle: "music", mediaType: "music", icon: Music, iconClass: "text-purple-600", importUrl: "https://rateyourmusic.com/account/rate_albums" },
-  { destination: "filmarks", label: "Filmarks", subtitle: "movies", mediaType: "movie", icon: Film, iconClass: "text-sky-500", importUrl: "https://filmarks.com/" },
-  { destination: "notion", label: "Notion", subtitle: "Sync", icon: LayoutGrid, iconClass: "text-foreground" },
-  { destination: "backup", label: "Backup", subtitle: "JSON", icon: HardDrive, iconClass: "text-foreground" },
+  { destination: "letterboxd", label: "Letterboxd", subtitle: "target_watched", mediaType: "movie", icon: Clapperboard, iconClass: "text-emerald-600", importUrl: "https://letterboxd.com/import/" },
+  { destination: "letterboxd-watchlist", label: "Watchlist", subtitle: "target_watchlist", mediaType: "movie", icon: Bookmark, iconClass: "text-emerald-500", importUrl: "https://letterboxd.com/watchlist/upload/" },
+  { destination: "goodreads", label: "Goodreads", subtitle: "target_books", mediaType: "book", icon: BookOpen, iconClass: "text-amber-600", importUrl: "https://www.goodreads.com/review/import" },
+  { destination: "rateyourmusic", label: "RYM", subtitle: "target_music", mediaType: "music", icon: Music, iconClass: "text-purple-600", importUrl: "https://rateyourmusic.com/account/rate_albums" },
+  { destination: "filmarks", label: "Filmarks", subtitle: "target_movies", mediaType: "movie", icon: Film, iconClass: "text-sky-500", importUrl: "https://filmarks.com/" },
+  { destination: "notion", label: "Notion", subtitle: "target_notion", icon: LayoutGrid, iconClass: "text-foreground" },
+  { destination: "backup", label: "Backup", subtitle: "target_backup", icon: HardDrive, iconClass: "text-foreground" },
 ];
 
 const SCRAPE_PAGE_LIMIT = 500;
@@ -109,18 +112,22 @@ const ACCOUNT_BACKUP_PAGE_LIMIT = 200;
 export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const htmlFileInputRef = useRef<HTMLInputElement>(null);
+  const { lang, setLang, t } = useTranslation();
+  // Long scrapes finish many renders later, so they merge into these rather than a stale closure.
+  const itemsRef = useRef<CanonicalMedia[]>([]);
+  const statusesRef = useRef<DoubanStatus[]>([]);
   const [items, setItems] = useState<CanonicalMedia[]>([]);
   const [jsonText, setJsonText] = useState("");
   const [statusJsonText, setStatusJsonText] = useState("");
   const [html, setHtml] = useState("");
   const [htmlMediaType, setHtmlMediaType] = useState<MediaType>("movie");
   const [statuses, setStatuses] = useState<DoubanStatus[]>([]);
-  const [status, setStatus] = useState("Ready. Upload JSON from the extension to get started.");
+  const [status, setStatus] = useState("");
   const [pasteMode, setPasteMode] = useState<"json" | "html" | null>(null);
   const [showLibrary, setShowLibrary] = useState(false);
   const [libraryFilter, setLibraryFilter] = useState<MediaType | "all">("all");
   const [showStatusBackup, setShowStatusBackup] = useState(false);
-  const [accountBackupTypes, setAccountBackupTypes] = useState<AccountBackupSelection[]>(accountBackupOptions.map((option) => option.type));
+  const [accountBackupTypes, setAccountBackupTypes] = useState<AccountBackupSelection[]>(accountBackupOptions);
   const [accountStartPage, setAccountStartPage] = useState(1);
   const [accountEndPage, setAccountEndPage] = useState(1);
   const [accountScrapeRunning, setAccountScrapeRunning] = useState(false);
@@ -172,12 +179,14 @@ export default function Home() {
       if (cancelled) return;
       const loadErrors: string[] = [];
       try {
-        setItems(loadLibrary());
+        itemsRef.current = loadLibrary();
+        setItems(itemsRef.current);
       } catch (error) {
         loadErrors.push(`Library: ${messageFrom(error)}`);
       }
       try {
-        setStatuses(loadStatuses());
+        statusesRef.current = loadStatuses();
+        setStatuses(statusesRef.current);
       } catch (error) {
         loadErrors.push(`Statuses: ${messageFrom(error)}`);
       }
@@ -198,31 +207,35 @@ export default function Home() {
   }, []);
 
   function updateLibrary(nextItems: CanonicalMedia[], message: string) {
+    itemsRef.current = nextItems;
     setItems(nextItems);
-    saveLibrary(nextItems);
-    setStatus(message);
+    try { saveLibrary(nextItems); setStatus(message); }
+    catch (e) { setStatus(t("saveFailed", messageFrom(e))); }
   }
 
   function importItems(incoming: CanonicalMedia[], label: string) {
-    if (incoming.length === 0) { setStatus(`No items found in ${label}.`); return; }
-    const next = mergeItems(items, incoming);
-    updateLibrary(next, `Imported ${incoming.length} item(s) from ${label}. Library: ${next.length}.`);
+    if (incoming.length === 0) { setStatus(t("noItemsImported", label)); return; }
+    const next = mergeItems(itemsRef.current, incoming);
+    updateLibrary(next, t("importedItems", String(incoming.length), label, String(next.length)));
   }
 
   function updateStatuses(next: DoubanStatus[], message: string) {
-    setStatuses(next); saveStatuses(next); setStatus(message);
+    statusesRef.current = next;
+    setStatuses(next);
+    try { saveStatuses(next); setStatus(message); }
+    catch (e) { setStatus(t("saveFailed", messageFrom(e))); }
   }
 
   function importStatuses(incoming: DoubanStatus[], label: string) {
-    if (incoming.length === 0) { setStatus(`No account entries in ${label}.`); return; }
-    const next = mergeStatuses(statuses, incoming);
-    updateStatuses(next, `Imported ${incoming.length} account entry/entries. Total: ${next.length}.`);
+    if (incoming.length === 0) { setStatus(t("noItemsImported", label)); return; }
+    const next = mergeStatuses(statusesRef.current, incoming);
+    updateStatuses(next, t("importedStatuses", String(incoming.length), String(next.length)));
   }
 
-  function importDemo() { importItems(demoItems, "demo data"); }
+  function importDemo() { importItems(demoItems, t("demoData")); }
 
   function importHtml() {
-    try { importItems(parseDoubanHtml(html, htmlMediaType), "pasted HTML"); setHtml(""); }
+    try { importItems(parseDoubanHtml(html, htmlMediaType), t("pasteHtml")); setHtml(""); }
     catch (e) { setStatus(messageFrom(e)); }
   }
 
@@ -247,34 +260,34 @@ export default function Home() {
 
   function importJsonText() {
     try {
-      importAnyJson(jsonText, "pasted JSON");
+      importAnyJson(jsonText, t("pastedJson"));
       setJsonText("");
     }
     catch (e) { setStatus(messageFrom(e)); }
   }
 
   function importStatusJsonText() {
-    try { importStatuses(parseStatusJson(statusJsonText), "pasted status JSON"); setStatusJsonText(""); }
+    try { importStatuses(parseStatusJson(statusJsonText), t("pastedJson")); setStatusJsonText(""); }
     catch (e) { setStatus(messageFrom(e)); }
   }
 
   async function startAccountBackupScrape() {
     const userId = scrapeUserId.trim();
-    if (!userId) { setStatus("Enter a Douban user ID first."); return; }
+    if (!userId) { setStatus(t("enterUserIdFirst")); return; }
     const startPage = Math.max(1, Math.floor(accountStartPage || 1));
     const requestedEndPage = Math.max(startPage, Math.floor(accountEndPage || startPage));
     const endPage = Math.min(requestedEndPage, startPage + ACCOUNT_BACKUP_PAGE_LIMIT - 1);
-    const backupTypes = accountBackupTypes.length > 0 ? accountBackupTypes : accountBackupOptions.map((option) => option.type);
+    const backupTypes = accountBackupTypes.length > 0 ? accountBackupTypes : accountBackupOptions;
     let scraped: DoubanStatus[] = [];
     const errors: string[] = [];
     const scrapedPages: AccountBackupScrapedPage[] = [];
     const results = new Map<AccountBackupSelection, AccountBackupSectionResult>();
 
     setAccountScrapeRunning(true);
-    setAccountScrapeProgress("Starting account backup...");
+    setAccountScrapeProgress(t("starting"));
     setAccountScrapeResults([]);
     if (requestedEndPage !== endPage) {
-      setStatus(`Account backup range capped at ${ACCOUNT_BACKUP_PAGE_LIMIT} pages per section.`);
+      setStatus(t("rangeCapped", String(ACCOUNT_BACKUP_PAGE_LIMIT)));
     }
 
     for (const backupType of backupTypes) {
@@ -284,8 +297,8 @@ export default function Home() {
       for (let page = sectionStart; page <= sectionEnd; page += 1) {
         const urls = doubanAccountBackupPageUrls(userId, backupType, page);
         for (const [urlIndex, url] of urls.entries()) {
-          const label = `${backupType} p${page}${urls.length > 1 ? `.${urlIndex + 1}` : ""}`;
-          setAccountScrapeProgress(`Scraping ${label}... (${scraped.length} entries so far)`);
+          const label = `${t(sectionLabels[backupType])} p${page}${urls.length > 1 ? `.${urlIndex + 1}` : ""}`;
+          setAccountScrapeProgress(t("scrapingPage", label, String(scraped.length)));
           try {
             const res = await fetch("/api/account-backup", {
               method: "POST",
@@ -308,7 +321,7 @@ export default function Home() {
             const current = results.get(backupType)!;
             results.set(backupType, { ...current, pages: current.pages + 1, errors: [...current.errors, message] });
             setAccountScrapeResults(Array.from(results.values()));
-            setStatus(`Skipped ${message}`);
+            setStatus(t("skipped", message));
           }
         }
       }
@@ -332,9 +345,9 @@ export default function Home() {
         },
       },
     }));
-    const next = mergeStatuses(statuses, annotated);
-    const capNote = requestedEndPage !== endPage ? ` Range capped at ${ACCOUNT_BACKUP_PAGE_LIMIT} pages per section.` : "";
-    updateStatuses(next, `Backed up ${annotated.length} account entry/entries from ${backupTypes.length} section(s).${errors.length ? ` ${errors.length} section/page error(s).` : ""}${capNote}`);
+    const next = mergeStatuses(statusesRef.current, annotated);
+    const capNote = requestedEndPage !== endPage ? ` ${t("rangeCapped", String(ACCOUNT_BACKUP_PAGE_LIMIT))}` : "";
+    updateStatuses(next, `${t("backedUp", String(annotated.length), String(backupTypes.length))}${errors.length ? ` ${t("pageErrors", String(errors.length))}` : ""}${capNote}`);
   }
 
   function exportFile(target: ExportTargetDef) {
@@ -342,54 +355,54 @@ export default function Home() {
       const f = renderExport(items, target.destination, target.mediaType, includeReviews);
       downloadFile(f);
       if (target.importUrl) {
-        setStatus(`Downloaded ${f.filename} — opening ${target.label} import page…`);
+        setStatus(t("openingImportPage", f.filename, target.label));
         setTimeout(() => window.open(target.importUrl, "_blank", "noopener,noreferrer"), 400);
       } else {
-        setStatus(`Downloaded ${f.filename}.`);
+        setStatus(t("downloadedFile", f.filename));
       }
     } catch (e) { setStatus(messageFrom(e)); }
   }
 
   function exportStatusMarkdown() {
-    try { const f = renderStatusMarkdown(statuses, statuses[0]?.author.name || "Douban user"); downloadFile(f); setStatus(`Downloaded ${f.filename}.`); }
+    try { const f = renderStatusMarkdown(statuses, statuses[0]?.author.name || "Douban user"); downloadFile(f); setStatus(t("downloadedFile", f.filename)); }
     catch (e) { setStatus(messageFrom(e)); }
   }
 
   function exportStatusJson() {
-    try { const f = renderStatusBackupJson(statuses); downloadFile(f); setStatus(`Downloaded ${f.filename}.`); }
+    try { const f = renderStatusBackupJson(statuses); downloadFile(f); setStatus(t("downloadedFile", f.filename)); }
     catch (e) { setStatus(messageFrom(e)); }
   }
 
   function exportStatusNotionCsv() {
-    try { const f = renderStatusNotionCsv(statuses); downloadFile(f); setStatus(`Downloaded ${f.filename}.`); }
+    try { const f = renderStatusNotionCsv(statuses); downloadFile(f); setStatus(t("downloadedFile", f.filename)); }
     catch (e) { setStatus(messageFrom(e)); }
   }
 
   async function startScrape() {
     const userId = scrapeUserId.trim();
-    if (!userId) { setStatus("Enter a Douban user ID first."); return; }
+    if (!userId) { setStatus(t("enterUserIdFirst")); return; }
 
     const sections: Array<"collect" | "wish"> = [
       ...(scrapeWatched ? ["collect" as const] : []),
       ...(scrapeWishlist ? ["wish" as const] : []),
     ];
-    if (sections.length === 0) { setStatus("Select at least one of Watched or Wishlist."); return; }
+    if (sections.length === 0) { setStatus(t("selectOneWatchedWishlist")); return; }
 
     setScrapeRunning(true);
-    setScrapeProgress("Starting…");
+    setScrapeProgress(t("starting"));
     let scraped: CanonicalMedia[] = [];
     const stopMessages: string[] = [];
-    const finishScrape = (messagePrefix = "") => {
+    const finishScrape = () => {
       setScrapeProgress("");
       setScrapeRunning(false);
       if (scraped.length === 0) {
-        setStatus(messagePrefix || stopMessages.join(" ") || `No items found for Douban ${scrapeMediaType === "all" ? "all-media" : scrapeMediaType} scrape for ${userId}.`);
+        setStatus(stopMessages.join(" ") || t("noItemsImported", userId));
         return;
       }
-      const next = mergeItems(items, scraped);
+      const next = mergeItems(itemsRef.current, scraped);
       updateLibrary(
         next,
-        `${messagePrefix ? `${messagePrefix} ` : ""}${stopMessages.length ? `${stopMessages.join(" ")} ` : ""}Imported ${scraped.length} item(s) from Douban ${scrapeMediaType === "all" ? "all-media" : scrapeMediaType} scrape for ${userId}. Library: ${next.length}.`,
+        [...stopMessages, t("importedItems", String(scraped.length), userId, String(next.length))].join(" "),
       );
     };
 
@@ -397,24 +410,25 @@ export default function Home() {
 
     for (const mediaType of mediaTypes) {
       for (const section of sections) {
+        const sectionLabel = `${t(mediaType)} ${t(section === "collect" ? "watched" : "wishlist").replace(/^\S+ /, "")}`;
         let url: string | null = doubanPageUrl(userId, mediaType, section);
         let page = 0;
         const seenUrls = new Set<string>();
 
         while (url) {
           if (seenUrls.has(url)) {
-            stopMessages.push(`Stopped ${mediaType} ${section}: Douban returned a repeated next page.`);
+            stopMessages.push(t("stoppedRepeated", sectionLabel));
             url = null;
             break;
           }
           if (page >= SCRAPE_PAGE_LIMIT) {
-            stopMessages.push(`Stopped ${mediaType} ${section} after ${SCRAPE_PAGE_LIMIT} pages.`);
+            stopMessages.push(t("stoppedLimit", sectionLabel, String(SCRAPE_PAGE_LIMIT)));
             url = null;
             break;
           }
           seenUrls.add(url);
-          const label = `${mediaType} ${section === "collect" ? "watched" : "wishlist"} p${page + 1}`;
-          setScrapeProgress(`Scraping ${label}… (${scraped.length} items so far)`);
+          const label = `${sectionLabel} p${page + 1}`;
+          setScrapeProgress(t("scrapingPage", label, String(scraped.length)));
 
           try {
             const res: Response = await fetch("/api/scrape", {
@@ -429,7 +443,7 @@ export default function Home() {
             page++;
             if (url) await new Promise((r) => setTimeout(r, 600));
           } catch (e) {
-            stopMessages.push(`Skipped ${mediaType} ${section}: ${messageFrom(e)}`);
+            stopMessages.push(t("skipped", `${sectionLabel}: ${messageFrom(e)}`));
             url = null;
             break;
           }
@@ -441,16 +455,19 @@ export default function Home() {
   }
 
   async function enrichLibrary() {
-    const needsEnrich = items.filter((item) => !item.titles.en && !item.titles.original);
-    if (needsEnrich.length === 0) { setStatus("All items already have original titles."); return; }
+    const queue = itemsRef.current.filter(needsEnrichment);
+    if (queue.length === 0) { setStatus(t("allItemsHaveTitles")); return; }
 
     setEnrichRunning(true);
     let enriched = 0;
-    let updatedItems = [...items];
+    let failed = 0;
+    let failuresInARow = 0;
+    let lastError = "";
 
-    for (let i = 0; i < needsEnrich.length; i++) {
-      const item = needsEnrich[i];
-      setEnrichProgress(`Fetching ${i + 1}/${needsEnrich.length} — ${item.titles.zh || item.source_id}`);
+    for (const [index, item] of queue.entries()) {
+      // Repeated failures mean Douban is blocking us; more requests would only prolong the block.
+      if (itemsRef.current.length === 0 || failuresInARow >= 3) break;
+      setEnrichProgress(t("enrichProgress", String(index + 1), String(queue.length), item.titles.zh || item.source_id));
       try {
         const res = await fetch("/api/enrich", {
           method: "POST",
@@ -462,29 +479,43 @@ export default function Home() {
           }),
         });
         const data = await res.json() as EnrichResult & { error?: string };
-        if (res.ok && (data.originalTitle || data.imdbId || data.year)) {
-          updatedItems = updatedItems.map((it) => {
+        if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+        failuresInARow = 0;
+        if (data.englishTitle || data.originalTitle || data.imdbId || data.isbn || data.barcode || data.year) {
+          enriched++;
+          updateLibrary(itemsRef.current.map((it) => {
             if (it.source_id !== item.source_id || it.media_type !== item.media_type) return it;
             return {
               ...it,
               titles: {
                 ...it.titles,
-                ...(data.originalTitle ? { en: data.originalTitle } : {}),
-                ...(data.alternativeTitles?.length ? { original: data.alternativeTitles[0] } : {}),
+                ...(data.englishTitle ? { en: data.englishTitle } : {}),
+                ...(data.originalTitle ? { original: data.originalTitle } : {}),
               },
               year: it.year ?? data.year,
-              external_ids: { ...it.external_ids, ...(data.imdbId ? { imdb: data.imdbId } : {}) },
+              external_ids: {
+                ...it.external_ids,
+                ...(data.imdbId ? { imdb: data.imdbId } : {}),
+                ...(data.isbn ? { isbn: data.isbn } : {}),
+                ...(data.barcode ? { barcode: data.barcode } : {}),
+              },
             };
-          });
-          enriched++;
+          }), t("enrichedItems", String(enriched), String(queue.length)));
         }
-      } catch { /* skip individual failures */ }
+      } catch (e) {
+        failed++;
+        failuresInARow++;
+        lastError = messageFrom(e);
+      }
       await new Promise((r) => setTimeout(r, 400));
     }
 
     setEnrichRunning(false);
     setEnrichProgress("");
-    updateLibrary(updatedItems, `Enriched ${enriched}/${needsEnrich.length} items with original titles.`);
+    setStatus([
+      t("enrichedItems", String(enriched), String(queue.length)),
+      failed ? t("enrichFailures", String(failed), lastError) : "",
+    ].filter(Boolean).join(" "));
   }
 
   async function testNotion() {
@@ -521,13 +552,20 @@ export default function Home() {
       const data = await res.json() as SyncResult & { error?: string };
       if (!res.ok) throw new Error(data.error);
       setNotionResult(data);
-      setStatus(`Notion sync done — ${data.created} created, ${data.updated} updated.`);
+      setStatus(t("notionDone", String(data.created), String(data.updated), String(data.failed)));
     } catch (e) { setNotionError(messageFrom(e)); }
     finally { setNotionSyncing(false); }
   }
 
-  function clearLibrary() { updateLibrary([], "Library cleared."); setShowLibrary(false); }
-  function clearStatuses() { updateStatuses([], "Account backup cleared."); }
+  function clearLibrary() {
+    if (!window.confirm(t("confirmClearLibrary", String(items.length)))) return;
+    updateLibrary([], t("libraryCleared"));
+    setShowLibrary(false);
+  }
+  function clearStatuses() {
+    if (!window.confirm(t("confirmClearStatuses", String(statuses.length)))) return;
+    updateStatuses([], t("statusCleared"));
+  }
 
   function importAnyJson(text: string, label: string) {
     const parsed = JSON.parse(text) as unknown;
@@ -540,32 +578,36 @@ export default function Home() {
     if (hasItems) {
       try {
         const incomingItems = parseJsonItems(text);
-        const nextItems = mergeItems(items, incomingItems);
+        const before = itemsRef.current.length;
+        const nextItems = mergeItems(itemsRef.current, incomingItems);
         saveLibrary(nextItems);
+        itemsRef.current = nextItems;
         setItems(nextItems);
-        messages.push(`media library: ${items.length} -> ${nextItems.length}`);
+        messages.push(t("mediaMerged", String(before), String(nextItems.length)));
       } catch (error) {
-        errors.push(`media library: ${messageFrom(error)}`);
+        errors.push(messageFrom(error));
       }
     }
 
     if (hasEntries) {
       try {
         const incomingStatuses = parseStatusJson(text);
-        const nextStatuses = mergeStatuses(statuses, incomingStatuses);
+        const before = statusesRef.current.length;
+        const nextStatuses = mergeStatuses(statusesRef.current, incomingStatuses);
         saveStatuses(nextStatuses);
+        statusesRef.current = nextStatuses;
         setStatuses(nextStatuses);
-        messages.push(`account backup: ${statuses.length} -> ${nextStatuses.length}`);
+        messages.push(t("accountMerged", String(before), String(nextStatuses.length)));
       } catch (error) {
-        errors.push(`account backup: ${messageFrom(error)}`);
+        errors.push(messageFrom(error));
       }
     }
 
     if (hasItems || hasEntries) {
       setStatus([
         ...messages,
-        ...errors.map((error) => `Skipped ${error}`),
-      ].join("; ") || `No importable data found in ${label}.`);
+        ...errors.map((error) => t("skipped", error)),
+      ].join("; ") || t("noItemsImported", label));
       return;
     }
 
@@ -588,20 +630,27 @@ export default function Home() {
 
         {/* Header */}
         <header className="mb-6 flex items-center justify-between gap-4">
-          <h1 className="text-xl font-bold tracking-tight">DoubanRefugee</h1>
-          <div className="flex min-w-0 items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-xs">
+          <h1 className="text-xl font-bold tracking-tight">{t("appTitle")}</h1>
+          <button
+            onClick={() => setLang(lang === "zh" ? "en" : "zh")}
+            lang={lang === "zh" ? "en" : "zh-CN"}
+            className="order-last shrink-0 rounded-full border bg-card px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted"
+          >
+            {lang === "zh" ? "English" : "中文"}
+          </button>
+          <div className="ml-auto flex min-w-0 items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-xs">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-primary" />
-            <span className="truncate text-muted-foreground">{status}</span>
+            <span title={status} className="truncate text-muted-foreground">{status || t("readyUpload")}</span>
           </div>
         </header>
 
         {/* Library stat bar */}
         <div className="mb-5 flex flex-wrap items-center gap-1 rounded-2xl border bg-card p-1.5 sm:flex-nowrap">
-          <StatChip icon={Clapperboard} count={counts.movie} label="films" />
+          <StatChip icon={Clapperboard} count={counts.movie} label={t("films")} />
           <div className="h-5 w-px bg-border" />
-          <StatChip icon={BookOpen} count={counts.book} label="books" />
+          <StatChip icon={BookOpen} count={counts.book} label={t("books")} />
           <div className="h-5 w-px bg-border" />
-          <StatChip icon={Music} count={counts.music} label="music" />
+          <StatChip icon={Music} count={counts.music} label={t("music")} />
           {items.length > 0 && (
             <>
               <button
@@ -609,25 +658,25 @@ export default function Home() {
                 className="ml-auto flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted"
               >
                 {showLibrary ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-                {items.length} items
+                {t("itemsCount", String(items.length))}
               </button>
               {(() => {
-                const missing = items.filter((i) => !i.titles.en && !i.titles.original).length;
+                const missing = items.filter(needsEnrichment).length;
                 return missing > 0 ? (
                   <button
                     onClick={enrichLibrary}
                     disabled={enrichRunning}
-                    title={`${missing} items missing original title — click to fetch from Douban`}
+                    title={t("enrichHint", String(missing))}
                     className="flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-50 disabled:opacity-50"
                   >
                     {enrichRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                    {enrichRunning ? enrichProgress.split("—")[0]?.trim() : `Enrich ${missing}`}
+                    {enrichRunning ? enrichProgress.split("—")[0]?.trim() : t("enrichMissing", String(missing))}
                   </button>
                 ) : null;
               })()}
               <button
                 onClick={clearLibrary}
-                title="Clear library"
+                title={t("clearLibrary")}
                 className="flex items-center rounded-xl p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -645,7 +694,7 @@ export default function Home() {
 
         {/* Step 1 — Import */}
         <section className="mb-5">
-          <p className="mb-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">1 — Import</p>
+          <p className="mb-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("step1Import")}</p>
 
           {/* Scrape — primary action */}
           <button
@@ -656,8 +705,8 @@ export default function Home() {
           >
             <ScanSearch className={`h-5 w-5 shrink-0 ${scrapeOpen ? "text-primary" : "text-muted-foreground"}`} />
             <div className="flex-1">
-              <div className="text-sm font-semibold">Scrape from Douban</div>
-              <div className="text-xs text-muted-foreground">Enter a user ID and we fetch their history automatically</div>
+              <div className="text-sm font-semibold">{t("scrapeDouban")}</div>
+              <div className="text-xs text-muted-foreground">{t("scrapeDoubanDesc")}</div>
             </div>
             {scrapeOpen ? <ChevronUp className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}
           </button>
@@ -666,21 +715,21 @@ export default function Home() {
             <div className="mb-2 space-y-3 rounded-2xl border bg-card p-4">
               {/* User ID */}
               <div>
-                <label className="mb-1 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Douban User ID</label>
+                <label className="mb-1 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("doubanUserId")}</label>
                 <input
                   className="w-full rounded-xl border bg-background px-3 py-2 text-sm outline-none ring-ring focus:ring-2"
                   placeholder="e.g. otterlymavis"
                   value={scrapeUserId}
                   onChange={(e) => setScrapeUserId(e.target.value)}
                 />
-                <p className="mt-1 text-[11px] text-muted-foreground">Find your ID in your Douban profile URL: douban.com/people/<strong>your-id</strong>/</p>
+                <p className="mt-1 text-[11px] text-muted-foreground">{t("userIdHint")}</p>
               </div>
 
               {/* Media type */}
               <div>
-                <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Media type</label>
+                <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("mediaType")}</label>
                 <div className="flex gap-1.5">
-                  {([["all", "All"], ["movie", "Movies"], ["book", "Books"], ["music", "Music"]] as const).map(([type, label]) => (
+                  {([["all", "all"], ["movie", "movie"], ["book", "book"], ["music", "musicLabel"]] as const).map(([type, label]) => (
                     <button
                       key={type}
                       onClick={() => setScrapeMediaType(type)}
@@ -690,7 +739,7 @@ export default function Home() {
                           : "border-border bg-background hover:bg-muted"
                       }`}
                     >
-                      {label}
+                      {t(label)}
                     </button>
                   ))}
                 </div>
@@ -698,11 +747,11 @@ export default function Home() {
 
               {/* Include toggles */}
               <div>
-                <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Include</label>
+                <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("include")}</label>
                 <div className="flex gap-2">
                   {([
-                    [scrapeWatched, setScrapeWatched, "✓ Watched"] as const,
-                    [scrapeWishlist, setScrapeWishlist, "🔖 Wishlist"] as const,
+                    [scrapeWatched, setScrapeWatched, "watched"] as const,
+                    [scrapeWishlist, setScrapeWishlist, "wishlist"] as const,
                   ]).map(([on, toggle, label], i) => (
                     <button
                       key={i}
@@ -711,7 +760,7 @@ export default function Home() {
                         on ? "border-primary bg-primary/10 text-primary" : "border-border bg-background text-muted-foreground hover:bg-muted"
                       }`}
                     >
-                      {label}
+                      {t(label)}
                     </button>
                   ))}
                 </div>
@@ -720,25 +769,20 @@ export default function Home() {
               {/* Cookie — always visible, required for books/music */}
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                  Session Cookie <span className="normal-case font-normal text-muted-foreground/70">(required for books &amp; music)</span>
+                  {t("sessionCookie")} <span className="normal-case font-normal text-muted-foreground/70">{t("cookieRequired")}</span>
                 </label>
                 <input
                   className="w-full rounded-xl border bg-background px-3 py-2 font-mono text-xs outline-none ring-ring focus:ring-2"
-                  placeholder="Paste your Douban cookie string here…"
+                  placeholder={t("cookiePlaceholder")}
                   value={scrapeCookie}
                   onChange={(e) => setScrapeCookie(e.target.value)}
                 />
                 <details className="group">
                   <summary className="cursor-pointer list-none text-[11px] text-primary hover:underline">
-                    How to get your cookie ›
+                    {t("howToCookie")}
                   </summary>
                   <ol className="mt-2 space-y-1 rounded-xl bg-muted/60 p-3 text-[11px] text-muted-foreground list-decimal list-inside">
-                    <li>Open Chrome and sign in to <strong>douban.com</strong></li>
-                    <li>Press <strong>F12</strong> to open DevTools</li>
-                    <li>Click the <strong>Network</strong> tab, then reload the page</li>
-                    <li>Click any request to <strong>douban.com</strong> in the list</li>
-                    <li>Under <strong>Request Headers</strong>, find the <strong>Cookie</strong> row</li>
-                    <li>Copy the entire value and paste it above</li>
+                    {(["step1", "step2", "step3", "step4", "step5", "step6"] as const).map((step) => <li key={step}>{t(step)}</li>)}
                   </ol>
                 </details>
               </div>
@@ -753,17 +797,17 @@ export default function Home() {
 
               <Button onClick={startScrape} disabled={scrapeRunning || !scrapeUserId.trim()} className="w-full gap-2">
                 {scrapeRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <ScanSearch className="h-4 w-4" />}
-                {scrapeRunning ? "Scraping…" : "Start Scraping"}
+                {scrapeRunning ? t("scraping") : t("startScraping")}
               </Button>
             </div>
           )}
 
           {/* Other import options */}
           <div className="grid grid-cols-4 gap-2">
-            <ImportCard icon={FolderOpen} label="Upload JSON" onClick={() => { fileInputRef.current?.click(); setScrapeOpen(false); }} />
-            <ImportCard icon={Sparkles} label="Try Demo" onClick={() => { importDemo(); setScrapeOpen(false); }} />
-            <ImportCard icon={FileJson} label="Paste JSON" onClick={() => { togglePaste("json"); setScrapeOpen(false); }} active={pasteMode === "json"} />
-            <ImportCard icon={Code} label="Import HTML" onClick={() => { togglePaste("html"); setScrapeOpen(false); }} active={pasteMode === "html"} />
+            <ImportCard icon={FolderOpen} label={t("uploadJson")} onClick={() => { fileInputRef.current?.click(); setScrapeOpen(false); }} />
+            <ImportCard icon={Sparkles} label={t("tryDemo")} onClick={() => { importDemo(); setScrapeOpen(false); }} />
+            <ImportCard icon={FileJson} label={t("pasteJson")} onClick={() => { togglePaste("json"); setScrapeOpen(false); }} active={pasteMode === "json"} />
+            <ImportCard icon={Code} label={t("importHtml")} onClick={() => { togglePaste("html"); setScrapeOpen(false); }} active={pasteMode === "html"} />
           </div>
           <input ref={fileInputRef} className="hidden" type="file" accept="application/json,.json" onChange={importFile} />
 
@@ -773,9 +817,9 @@ export default function Home() {
                 className="min-h-[90px] w-full rounded-xl border bg-background px-3 py-2 font-mono text-xs outline-none ring-ring focus:ring-2"
                 value={jsonText}
                 onChange={(e) => setJsonText(e.target.value)}
-                placeholder='{"items":[...]} or paste the extension output directly'
+                placeholder='{"items":[...]}'
               />
-              <Button onClick={importJsonText} disabled={!jsonText.trim()} size="sm">Import JSON</Button>
+              <Button onClick={importJsonText} disabled={!jsonText.trim()} size="sm">{t("importJson")}</Button>
             </div>
           )}
 
@@ -790,7 +834,7 @@ export default function Home() {
                       htmlMediaType === type ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"
                     }`}
                   >
-                    {type === "movie" ? "🎬" : type === "book" ? "📚" : "🎵"} {type}
+                    {type === "movie" ? "🎬" : type === "book" ? "📚" : "🎵"} {t(type === "music" ? "musicLabel" : type)}
                   </button>
                 ))}
               </div>
@@ -798,12 +842,12 @@ export default function Home() {
                 className="min-h-[90px] w-full rounded-xl border bg-background px-3 py-2 font-mono text-xs outline-none ring-ring focus:ring-2"
                 value={html}
                 onChange={(e) => setHtml(e.target.value)}
-                placeholder="Paste Douban page HTML here"
+                placeholder={t("htmlPlaceholder")}
               />
               <div className="flex flex-wrap gap-2">
-                <Button onClick={importHtml} disabled={!html.trim()} size="sm">Import HTML</Button>
+                <Button onClick={importHtml} disabled={!html.trim()} size="sm">{t("importHtml")}</Button>
                 <Button onClick={() => htmlFileInputRef.current?.click()} variant="secondary" size="sm">
-                  <FileCode className="h-3.5 w-3.5" /> Upload {htmlMediaType} HTML file
+                  <FileCode className="h-3.5 w-3.5" /> {t("uploadHtmlFile", t(htmlMediaType === "music" ? "musicLabel" : htmlMediaType))}
                 </Button>
               </div>
               <input ref={htmlFileInputRef} className="hidden" type="file" accept="text/html,.html,.htm" onChange={importHtmlFile} />
@@ -814,19 +858,19 @@ export default function Home() {
         {/* Step 2 — Export */}
         <section className="mb-5">
           <div className="mb-3 flex items-center justify-between gap-3">
-            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">2 — Export to</p>
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("step2Export")}</p>
             <div className="flex rounded-xl border bg-card p-0.5 text-xs font-medium">
               <button
                 onClick={() => setIncludeReviews(false)}
                 className={`rounded-lg px-3 py-1.5 transition-colors ${!includeReviews ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
               >
-                ⭐ Ratings only
+                {t("ratingsOnly")}
               </button>
               <button
                 onClick={() => setIncludeReviews(true)}
                 className={`rounded-lg px-3 py-1.5 transition-colors ${includeReviews ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
               >
-                ⭐📝 Ratings + Reviews
+                {t("ratingsReviews")}
               </button>
             </div>
           </div>
@@ -847,7 +891,7 @@ export default function Home() {
             ))}
           </div>
           {items.length === 0 && (
-            <p className="mt-2 text-center text-xs text-muted-foreground">Import data first to unlock exports</p>
+            <p className="mt-2 text-center text-xs text-muted-foreground">{t("importDataFirst")}</p>
           )}
 
           {showNotion && (
@@ -860,7 +904,7 @@ export default function Home() {
               </button>
               <div className="flex items-center gap-2 text-sm font-bold text-primary">
                 <LayoutGrid className="h-4 w-4" />
-                Notion API Sync
+                {t("notionSync")}
                 {notionDbName && (
                   <span className="rounded-full border border-primary/20 bg-background px-2 py-0.5 text-[10px] font-medium text-primary">{notionDbName}</span>
                 )}
@@ -868,7 +912,7 @@ export default function Home() {
               
               {/* Token */}
               <div className="space-y-1.5">
-                <label className="block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Integration Token</label>
+                <label className="block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("notionToken")}</label>
                 <input
                   type="password"
                   className="w-full rounded-xl border bg-background px-3 py-2 font-mono text-xs outline-none ring-ring focus:ring-2"
@@ -877,36 +921,33 @@ export default function Home() {
                   onChange={(e) => { setNotionToken(e.target.value); setNotionDbName(""); }}
                 />
                 <details className="group">
-                  <summary className="cursor-pointer list-none text-[11px] text-primary hover:underline">How to create a Notion integration ›</summary>
+                  <summary className="cursor-pointer list-none text-[11px] text-primary hover:underline">{t("notionHowTo")}</summary>
                   <ol className="mt-2 space-y-1 rounded-xl bg-muted/60 p-3 text-[11px] text-muted-foreground list-decimal list-inside">
-                    <li>Go to <strong>notion.so/my-integrations</strong> and click <strong>New integration</strong></li>
-                    <li>Name it (e.g. &quot;DoubanRefugee&quot;), select your workspace, click <strong>Submit</strong></li>
-                    <li>Copy the <strong>Internal Integration Token</strong> (starts with <code>secret_</code>)</li>
-                    <li>In your Notion database page, click <strong>⋯ → Connect to → your integration</strong></li>
+                    {(["notionStep1", "notionStep2", "notionStep3", "notionStep4"] as const).map((step) => <li key={step}>{t(step)}</li>)}
                   </ol>
                 </details>
               </div>
 
               {/* Database ID */}
               <div className="space-y-1.5">
-                <label className="block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Database ID or URL</label>
+                <label className="block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("notionDb")}</label>
                 <input
                   className="w-full rounded-xl border bg-background px-3 py-2 font-mono text-xs outline-none ring-ring focus:ring-2"
-                  placeholder="https://notion.so/… or paste the database ID"
+                  placeholder="https://notion.so/…"
                   value={notionDbId}
                   onChange={(e) => { setNotionDbId(e.target.value); setNotionDbName(""); }}
                 />
-                <p className="text-[11px] text-muted-foreground">Open your Notion database, copy the URL — the ID is the 32-char hex string in it.</p>
+                <p className="text-[11px] text-muted-foreground">{t("notionDbHint")}</p>
               </div>
 
               {/* Required schema notice */}
               <details className="group">
-                <summary className="cursor-pointer list-none text-[11px] text-primary hover:underline">Required database properties ›</summary>
+                <summary className="cursor-pointer list-none text-[11px] text-primary hover:underline">{t("notionProps")}</summary>
                 <div className="mt-2 rounded-xl bg-muted/60 p-3 text-[11px] text-muted-foreground">
-                  <p className="mb-2">Your Notion database must have these properties with these exact names:</p>
+                  <p className="mb-2">{t("notionPropsHint")}</p>
                   <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 font-mono">
-                    {[["Name","Title (default)"],["Douban Key","Text"],["Douban ID","Text"],["Media Type","Select"],["Collection Status","Select"],["Rating","Number"],["Year","Number"],["Date","Date"],["Review","Text"],["Douban URL","URL"],["Tags","Multi-select"]].map(([n, t]) => (
-                      <span key={n}><strong>{n}</strong> — {t}</span>
+                    {[["Name","Title (default)"],["Douban Key","Text"],["Douban ID","Text"],["Media Type","Select"],["Collection Status","Select"],["Rating","Number"],["Year","Number"],["Date","Date"],["Review","Text"],["Douban URL","URL"],["Tags","Multi-select"]].map(([n, kind]) => (
+                      <span key={n}><strong>{n}</strong> — {kind}</span>
                     ))}
                   </div>
                 </div>
@@ -921,15 +962,14 @@ export default function Home() {
               {notionDbName && !notionError && (
                 <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
                   <div className="h-2 w-2 rounded-full bg-emerald-500" />
-                  Connected to <strong>{notionDbName}</strong>
+                  {t("notionConnected")} <strong>{notionDbName}</strong>
                 </div>
               )}
 
               {/* Sync result */}
               {notionResult && (
                 <div className="rounded-xl bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
-                  Last sync — <strong className="text-foreground">{notionResult.created}</strong> created · <strong className="text-foreground">{notionResult.updated}</strong> updated
-                  {notionResult.failed > 0 && <> · <strong className="text-destructive">{notionResult.failed}</strong> failed</>}
+                  {t("notionDone", String(notionResult.created), String(notionResult.updated), String(notionResult.failed))}
                   {notionResult.errors.length > 0 && (
                     <div className="mt-2 space-y-1 text-destructive">
                       {notionResult.errors.slice(0, 3).map((error) => (
@@ -938,7 +978,7 @@ export default function Home() {
                         </p>
                       ))}
                       {notionResult.errors.length > 3 && (
-                        <p>+{notionResult.errors.length - 3} more sync error(s).</p>
+                        <p>{t("moreErrors", String(notionResult.errors.length - 3))}</p>
                       )}
                     </div>
                   )}
@@ -954,7 +994,7 @@ export default function Home() {
                   size="sm"
                 >
                   {notionTesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                  Test Connection
+                  {t("notionTest")}
                 </Button>
                 <Button
                   onClick={syncToNotion}
@@ -963,11 +1003,11 @@ export default function Home() {
                   className="gap-1.5"
                 >
                   {notionSyncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                  {notionSyncing ? `Syncing ${items.length} items…` : "Sync Library"}
+                  {notionSyncing ? t("notionSyncing", String(items.length)) : t("notionSyncNow")}
                 </Button>
               </div>
               {notionSyncing && (
-                <p className="text-[11px] text-muted-foreground">Syncing at ~3 items/sec to respect Notion rate limits. Don&apos;t close this tab.</p>
+                <p className="text-[11px] text-muted-foreground">{t("notionRate")}</p>
               )}
             </div>
           )}
@@ -977,7 +1017,7 @@ export default function Home() {
         {showLibrary && items.length > 0 && (
           <section className="mb-5 overflow-x-auto rounded-2xl border bg-card">
             <div className="flex gap-1.5 border-b px-4 py-3">
-              {([["all", "All"], ["movie", "Movies"], ["book", "Books"], ["music", "Music"]] as const).map(([type, label]) => (
+              {([["all", "all"], ["movie", "movie"], ["book", "book"], ["music", "musicLabel"]] as const).map(([type, label]) => (
                 <button
                   key={type}
                   onClick={() => setLibraryFilter(type)}
@@ -986,26 +1026,26 @@ export default function Home() {
                     libraryFilter === type ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"
                   }`}
                 >
-                  {label}
+                  {t(label)}
                 </button>
               ))}
             </div>
             <table className="w-full min-w-[560px] text-left text-sm">
               <thead className="border-b text-[11px] uppercase tracking-wide text-muted-foreground">
                 <tr>
-                  <th className="px-4 py-3">Title</th>
-                  <th className="px-3 py-3">Type</th>
-                  <th className="px-3 py-3">Year</th>
-                  <th className="px-3 py-3">Rating</th>
-                  <th className="px-3 py-3">Status</th>
-                  <th className="px-3 py-3">Date</th>
+                  <th className="px-4 py-3">{t("tableTitle")}</th>
+                  <th className="px-3 py-3">{t("tableType")}</th>
+                  <th className="px-3 py-3">{t("tableYear")}</th>
+                  <th className="px-3 py-3">{t("tableRating")}</th>
+                  <th className="px-3 py-3">{t("tableStatus")}</th>
+                  <th className="px-3 py-3">{t("tableDate")}</th>
                   <th className="px-3 py-3">IDs</th>
                 </tr>
               </thead>
               <tbody>
                 {visibleItems.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-4 py-6 text-center text-xs text-muted-foreground">No items of this type yet</td>
+                    <td colSpan={7} className="px-4 py-6 text-center text-xs text-muted-foreground">{t("noItemsOfType")}</td>
                   </tr>
                 )}
                 {visibleItems.map((item) => (
@@ -1019,10 +1059,10 @@ export default function Home() {
                         {item.titles.zh && (item.titles.en || item.titles.original) ? `${item.titles.zh} · ` : ""}{item.source_id}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5 capitalize text-muted-foreground">{item.media_type}</td>
+                    <td className="px-3 py-2.5 text-muted-foreground">{t(item.media_type === "music" ? "musicLabel" : item.media_type)}</td>
                     <td className="px-3 py-2.5">{item.year || "—"}</td>
                     <td className="px-3 py-2.5">{item.rating ? `${item.rating.value}/${item.rating.scale}` : "—"}</td>
-                    <td className="px-3 py-2.5 capitalize text-muted-foreground">{item.collection_status || "—"}</td>
+                    <td className="px-3 py-2.5 text-muted-foreground">{t(`status_${item.collection_status === "watched" ? "completed" : item.collection_status || "completed"}`)}</td>
                     <td className="px-3 py-2.5 text-muted-foreground">{item.consumed_date || item.marked_date || "—"}</td>
                     <td className="px-3 py-2.5 font-mono text-[10px] text-muted-foreground">{Object.keys(item.external_ids ?? {}).join(", ") || "—"}</td>
                   </tr>
@@ -1040,7 +1080,7 @@ export default function Home() {
             className="flex w-full items-center gap-2 rounded-2xl border bg-card px-4 py-3 text-sm font-medium transition-colors hover:bg-muted/50"
           >
             <MessageCircle className="h-4 w-4 text-muted-foreground" />
-            <span>Account Backup</span>
+            <span>{t("statusBackup")}</span>
             {statuses.length > 0 && (
               <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] font-bold text-primary-foreground">
                 {statuses.length}
@@ -1054,7 +1094,7 @@ export default function Home() {
           {showStatusBackup && (
             <div className="mt-2 space-y-3 rounded-2xl border bg-card p-4">
               <div>
-                <label className="mb-1 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Douban User ID</label>
+                <label className="mb-1 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("doubanUserId")}</label>
                 <input
                   className="w-full rounded-xl border bg-background px-3 py-2 text-sm outline-none ring-ring focus:ring-2"
                   placeholder="e.g. otterlymavis"
@@ -1065,38 +1105,38 @@ export default function Home() {
               <div className="grid gap-3 sm:grid-cols-[1fr_auto_auto]">
                 <div>
                   <div className="mb-1 flex items-center justify-between gap-2">
-                    <label className="block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Account sections</label>
+                    <label className="block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("accountSections")}</label>
                     <button
                       type="button"
-                      onClick={() => setAccountBackupTypes(accountBackupOptions.map((option) => option.type))}
+                      onClick={() => setAccountBackupTypes(accountBackupOptions)}
                       className="rounded-lg px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
                     >
-                      Whole account
+                      {t("wholeAccount")}
                     </button>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                     {accountBackupOptions.map((option) => (
                       <label
-                        key={option.type}
+                        key={option}
                         className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
-                          accountBackupTypes.includes(option.type)
+                          accountBackupTypes.includes(option)
                             ? "border-primary bg-primary/10 text-primary"
                             : "border-border bg-background text-muted-foreground hover:bg-muted"
                         }`}
                       >
                         <input
-                          checked={accountBackupTypes.includes(option.type)}
+                          checked={accountBackupTypes.includes(option)}
                           className="h-3.5 w-3.5"
-                          onChange={() => toggleAccountBackupType(option.type)}
+                          onChange={() => toggleAccountBackupType(option)}
                           type="checkbox"
                         />
-                        {option.label}
+                        {t(sectionLabels[option])}
                       </label>
                     ))}
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">From</label>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("pageFrom")}</label>
                   <input
                     className="w-20 rounded-xl border bg-background px-3 py-2 text-sm outline-none ring-ring focus:ring-2"
                     min={1}
@@ -1106,7 +1146,7 @@ export default function Home() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">To</label>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t("pageTo")}</label>
                   <input
                     className="w-20 rounded-xl border bg-background px-3 py-2 text-sm outline-none ring-ring focus:ring-2"
                     min={1}
@@ -1127,13 +1167,13 @@ export default function Home() {
                   {accountScrapeResults.map((result) => (
                     <div key={result.section} className="rounded-lg bg-muted/50 px-2 py-1.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium capitalize">{result.section}</span>
+                        <span className="font-medium">{t(sectionLabels[result.section])}</span>
                         <span className={result.errors.length ? "text-destructive" : "text-muted-foreground"}>
                           {result.count}
                         </span>
                       </div>
                       <div className="mt-0.5 text-[10px] text-muted-foreground">
-                        {result.pages} page(s){result.errors.length ? ` / ${result.errors.length} error(s)` : ""}
+                        {t("pagesCount", String(result.pages))}{result.errors.length ? ` / ${t("pageErrors", String(result.errors.length))}` : ""}
                       </div>
                     </div>
                   ))}
@@ -1141,13 +1181,13 @@ export default function Home() {
               )}
               <Button onClick={startAccountBackupScrape} disabled={accountScrapeRunning || !scrapeUserId.trim()} className="w-full gap-2">
                 {accountScrapeRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
-                {accountScrapeRunning ? "Backing up..." : "Backup Selected Account Data"}
+                {accountScrapeRunning ? t("backingUp") : t("backupSelected")}
               </Button>
               <details className="rounded-xl border bg-muted/30 px-3 py-2">
-                <summary className="cursor-pointer text-xs font-medium text-muted-foreground">Session cookie for private posts</summary>
+                <summary className="cursor-pointer text-xs font-medium text-muted-foreground">{t("privateCookie")}</summary>
                 <textarea
                   className="mt-2 min-h-[70px] w-full rounded-xl border bg-background px-3 py-2 font-mono text-xs outline-none ring-ring focus:ring-2"
-                  placeholder="Paste your Douban cookie string here..."
+                  placeholder={t("cookiePlaceholder")}
                   value={scrapeCookie}
                   onChange={(e) => setScrapeCookie(e.target.value)}
                 />
@@ -1156,11 +1196,11 @@ export default function Home() {
                 className="min-h-[80px] w-full rounded-xl border bg-background px-3 py-2 font-mono text-xs outline-none ring-ring focus:ring-2"
                 value={statusJsonText}
                 onChange={(e) => setStatusJsonText(e.target.value)}
-                placeholder='{"entries":[...]} from the extension'
+                placeholder='{"entries":[...]}'
               />
               <div className="flex flex-wrap gap-2">
                 <Button onClick={importStatusJsonText} disabled={!statusJsonText.trim()} variant="secondary" size="sm">
-                  Import
+                  {t("importStatusLabel")}
                 </Button>
                 <Button onClick={exportStatusMarkdown} disabled={statuses.length === 0} size="sm">
                   <Download className="h-3.5 w-3.5" /> Markdown
@@ -1186,7 +1226,7 @@ export default function Home() {
                   {statuses.slice(0, 5).map((item) => (
                     <div key={`${item.entry_type || "status"}:${item.source_id}`} className="rounded-xl border bg-background/60 p-3">
                       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <span className="font-medium">{item.entry_type || "status"} / {item.author.name || item.title || item.source_id}</span>
+                        <span className="font-medium">{item.entry_type && item.entry_type in sectionLabels ? t(sectionLabels[item.entry_type as AccountBackupSelection]) : item.entry_type || t("section_status")} / {item.author.name || item.title || item.source_id}</span>
                         <span>{item.created_at || ""}</span>
                       </div>
                       {item.title && <p className="mt-1 text-sm font-medium leading-relaxed">{item.title}</p>}
@@ -1194,7 +1234,7 @@ export default function Home() {
                     </div>
                   ))}
                   {statuses.length > 5 && (
-                    <p className="text-center text-xs text-muted-foreground">+{statuses.length - 5} more entries</p>
+                    <p className="text-center text-xs text-muted-foreground">{t("moreStatuses", String(statuses.length - 5))}</p>
                   )}
                 </div>
               )}
@@ -1256,6 +1296,7 @@ function ExportCard({
   onClick: () => void;
 }) {
   const Icon = target.icon;
+  const { t } = useTranslation();
   return (
     <button
       onClick={onClick}
@@ -1267,7 +1308,7 @@ function ExportCard({
       )}
       <Icon className={`h-6 w-6 transition-transform group-hover:scale-110 ${target.iconClass}`} />
       <span className="text-[11px] font-semibold leading-tight">{target.label}</span>
-      <span className="text-[9px] leading-tight text-muted-foreground">{target.subtitle}</span>
+      <span className="text-[9px] leading-tight text-muted-foreground">{t(target.subtitle)}</span>
     </button>
   );
 }

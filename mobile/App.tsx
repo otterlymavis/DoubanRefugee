@@ -3,6 +3,7 @@ import { StatusBar } from "expo-status-bar";
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -28,6 +29,9 @@ const exportTargets: { destination: Destination; label: string; mediaType?: Medi
   { destination: "notion", label: "Notion", primary: true },
   { destination: "backup", label: "Backup", primary: true },
 ];
+
+// The list sits above Import and Export, so a long library must not push them out of reach.
+const MAX_VISIBLE_ITEMS = 20;
 
 const flowSteps = [
   { icon: "DB", label: "Scrape" },
@@ -100,9 +104,10 @@ export default function App() {
   }
 
   function clearLibrary() {
-    void act(async () => {
-      await updateLibrary([], "Cleared.");
-    });
+    Alert.alert("Clear library?", `This deletes all ${items.length} item(s) from this device and cannot be undone.`, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Delete", style: "destructive", onPress: () => void act(() => updateLibrary([], "Cleared.")) },
+    ]);
   }
 
   function shareExport(destination: Destination, mediaType?: MediaType) {
@@ -143,8 +148,11 @@ export default function App() {
           {items.length === 0 ? (
             <Text style={styles.empty}>No media yet.</Text>
           ) : (
-            items.map((item) => <MediaRow item={item} key={`${item.media_type}:${item.source_id}:${item.collection_status || "item"}`} />)
+            items.slice(0, MAX_VISIBLE_ITEMS).map((item) => <MediaRow item={item} key={`${item.media_type}:${item.source_id}:${item.collection_status || "item"}`} />)
           )}
+          {items.length > MAX_VISIBLE_ITEMS ? (
+            <Text style={styles.empty}>+{items.length - MAX_VISIBLE_ITEMS} more. Exports include every item.</Text>
+          ) : null}
         </Panel>
 
         <Panel title="Export">

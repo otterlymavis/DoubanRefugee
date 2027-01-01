@@ -43,7 +43,9 @@ Required fields:
 - `media_type`: `movie`, `book`, or `music`.
 - `source_platform`: currently `douban`.
 - `source_id`: Douban subject ID.
-- `titles`: object containing any known title variants.
+- `titles`: object containing any known title variants: `zh` (Chinese), `en`
+  (Latin-script), and `original` (original title in another script). A movie
+  `zh` value such as `中文名 / Original Title / 又名` is split on import.
 
 Optional fields:
 

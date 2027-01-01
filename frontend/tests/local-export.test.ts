@@ -150,7 +150,7 @@ assert.deepEqual(
 
 const letterboxd = renderExport(merged, "letterboxd", "movie");
 assert.equal(letterboxd.filename, "letterboxd.csv");
-assert.equal(letterboxd.content.split("\n")[0], "Title,Year,Rating,WatchedDate,Review,Tags");
+assert.equal(letterboxd.content.split("\n")[0], "Title,Year,Rating,WatchedDate,Review,Tags,imdbID");
 assert.equal(rowCount(letterboxd.content), 2, "Letterboxd watched export should include only completed movies");
 assertIncludes(letterboxd.content, "In the Mood for Love");
 assertIncludes(letterboxd.content, "Days of Being Wild");
@@ -159,7 +159,7 @@ assertDoesNotInclude(letterboxd.content, "The Three-Body Problem");
 
 const letterboxdWatchlist = renderExport(merged, "letterboxd-watchlist", "movie");
 assert.equal(letterboxdWatchlist.filename, "letterboxd-watchlist.csv");
-assert.equal(letterboxdWatchlist.content.split("\n")[0], "Title,Year,Tags");
+assert.equal(letterboxdWatchlist.content.split("\n")[0], "Title,Year,Tags,imdbID");
 assert.equal(rowCount(letterboxdWatchlist.content), 1, "Letterboxd watchlist export should include only wanted movies");
 assertIncludes(letterboxdWatchlist.content, "2046");
 assertDoesNotInclude(letterboxdWatchlist.content, "In the Mood for Love");
@@ -198,7 +198,7 @@ assertIncludes(letterboxdWithStatusless.content, "Legacy HTML Import");
 
 const goodreads = renderExport(merged, "goodreads", "book");
 assert.equal(goodreads.filename, "goodreads.csv");
-assert.equal(goodreads.content.split("\n")[0], "Title,Author,My Rating,Date Read,My Review");
+assert.equal(goodreads.content.split("\n")[0], "Title,Author,My Rating,Date Read,My Review,ISBN");
 assert.equal(rowCount(goodreads.content), 1, "Goodreads export should include only completed books");
 assertIncludes(goodreads.content, "The Three-Body Problem");
 assertIncludes(goodreads.content, "Liu Cixin");

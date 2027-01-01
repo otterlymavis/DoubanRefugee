@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test:exports": "tsx tests/local-export.test.ts && tsx tests/douban-html.test.ts && tsx tests/douban-lists.test.ts"
+    "test:exports": "tsx tests/local-export.test.ts && tsx tests/douban-html.test.ts && tsx tests/douban-lists.test.ts && tsx tests/enrich-merge.test.ts"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.1.1",

@@ -74,7 +74,9 @@ Goodreads, RateYourMusic, Filmarks, or Notion credentials.
 1. Choose `book` or `music` in the extension.
 2. Scrape the matching Douban user pages.
 3. Import the JSON into the web app.
-4. Export Goodreads CSV for completed books or RateYourMusic CSV for completed
+4. Click Enrich to fetch ISBNs and barcodes, which Douban list pages do not
+   show. Goodreads uses the ISBN to match Chinese editions.
+5. Export Goodreads CSV for completed books or RateYourMusic CSV for completed
    music. Wanted items stay in the backup JSON.
 
 ## Pasted HTML to Web

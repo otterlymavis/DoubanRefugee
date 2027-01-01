@@ -17,6 +17,9 @@ No hosted backend. No database. No account connection layer. No hosting bill.
   poster URLs, release dates, creators, and countries when Douban exposes them
   on the user history page.
 - Imports scraped Douban JSON or pasted Douban HTML in the web app.
+- Looks up missing original titles, IMDb IDs, ISBNs, and barcodes from Douban
+  subject pages with the Enrich button, one item at a time.
+- Runs in English or Chinese; use the button in the page header to switch.
 - Stores the working library in browser or mobile local storage.
 - Exports separate Letterboxd watched-history and Letterboxd watchlist CSV
   files, plus transfer CSV files for Filmarks, Goodreads, and RateYourMusic.
