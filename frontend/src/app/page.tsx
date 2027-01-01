@@ -596,7 +596,7 @@ export default function Home() {
         </header>
 
         {/* Library stat bar */}
-        <div className="mb-5 flex items-center gap-1 rounded-2xl border bg-card p-1.5">
+        <div className="mb-5 flex flex-wrap items-center gap-1 rounded-2xl border bg-card p-1.5 sm:flex-nowrap">
           <StatChip icon={Clapperboard} count={counts.movie} label="films" />
           <div className="h-5 w-px bg-border" />
           <StatChip icon={BookOpen} count={counts.book} label="books" />
@@ -606,7 +606,7 @@ export default function Home() {
             <>
               <button
                 onClick={() => setShowLibrary((v) => !v)}
-                className="ml-auto flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted"
+                className="ml-auto flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted"
               >
                 {showLibrary ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                 {items.length} items
@@ -618,7 +618,7 @@ export default function Home() {
                     onClick={enrichLibrary}
                     disabled={enrichRunning}
                     title={`${missing} items missing original title — click to fetch from Douban`}
-                    className="flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-50 disabled:opacity-50"
+                    className="flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-50 disabled:opacity-50"
                   >
                     {enrichRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
                     {enrichRunning ? enrichProgress.split("—")[0]?.trim() : `Enrich ${missing}`}
@@ -990,7 +990,7 @@ export default function Home() {
                 </button>
               ))}
             </div>
-            <table className="w-full min-w-[640px] text-left text-sm">
+            <table className="w-full min-w-[560px] text-left text-sm">
               <thead className="border-b text-[11px] uppercase tracking-wide text-muted-foreground">
                 <tr>
                   <th className="px-4 py-3">Title</th>
