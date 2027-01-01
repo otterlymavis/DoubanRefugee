@@ -9,6 +9,7 @@ import {
   Code,
   Download,
   ExternalLink,
+  FileCode,
   FileJson,
   Film,
   FolderOpen,
@@ -107,6 +108,7 @@ const ACCOUNT_BACKUP_PAGE_LIMIT = 200;
 
 export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const htmlFileInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<CanonicalMedia[]>([]);
   const [jsonText, setJsonText] = useState("");
   const [statusJsonText, setStatusJsonText] = useState("");
@@ -116,6 +118,7 @@ export default function Home() {
   const [status, setStatus] = useState("Ready. Upload JSON from the extension to get started.");
   const [pasteMode, setPasteMode] = useState<"json" | "html" | null>(null);
   const [showLibrary, setShowLibrary] = useState(false);
+  const [libraryFilter, setLibraryFilter] = useState<MediaType | "all">("all");
   const [showStatusBackup, setShowStatusBackup] = useState(false);
   const [accountBackupTypes, setAccountBackupTypes] = useState<AccountBackupSelection[]>(accountBackupOptions.map((option) => option.type));
   const [accountStartPage, setAccountStartPage] = useState(1);
@@ -156,6 +159,11 @@ export default function Home() {
       music: items.filter((i) => i.media_type === "music").length,
     }),
     [items],
+  );
+
+  const visibleItems = useMemo(
+    () => (libraryFilter === "all" ? items : items.filter((i) => i.media_type === libraryFilter)),
+    [items, libraryFilter],
   );
 
   useEffect(() => {
@@ -226,6 +234,15 @@ export default function Home() {
     }
     catch (e) { setStatus(messageFrom(e)); }
     finally { event.target.value = ""; }
+  }
+
+  async function importHtmlFile(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    try { importItems(parseDoubanHtml(await file.text(), htmlMediaType), file.name); }
+    catch (e) { setStatus(messageFrom(e)); }
+    finally { input.value = ""; }
   }
 
   function importJsonText() {
@@ -579,7 +596,7 @@ export default function Home() {
         </header>
 
         {/* Library stat bar */}
-        <div className="mb-5 flex items-center gap-1 rounded-2xl border bg-card p-1.5">
+        <div className="mb-5 flex flex-wrap items-center gap-1 rounded-2xl border bg-card p-1.5 sm:flex-nowrap">
           <StatChip icon={Clapperboard} count={counts.movie} label="films" />
           <div className="h-5 w-px bg-border" />
           <StatChip icon={BookOpen} count={counts.book} label="books" />
@@ -589,7 +606,7 @@ export default function Home() {
             <>
               <button
                 onClick={() => setShowLibrary((v) => !v)}
-                className="ml-auto flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted"
+                className="ml-auto flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted"
               >
                 {showLibrary ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                 {items.length} items
@@ -601,7 +618,7 @@ export default function Home() {
                     onClick={enrichLibrary}
                     disabled={enrichRunning}
                     title={`${missing} items missing original title — click to fetch from Douban`}
-                    className="flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-50 disabled:opacity-50"
+                    className="flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-50 disabled:opacity-50"
                   >
                     {enrichRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
                     {enrichRunning ? enrichProgress.split("—")[0]?.trim() : `Enrich ${missing}`}
@@ -746,7 +763,7 @@ export default function Home() {
             <ImportCard icon={FolderOpen} label="Upload JSON" onClick={() => { fileInputRef.current?.click(); setScrapeOpen(false); }} />
             <ImportCard icon={Sparkles} label="Try Demo" onClick={() => { importDemo(); setScrapeOpen(false); }} />
             <ImportCard icon={FileJson} label="Paste JSON" onClick={() => { togglePaste("json"); setScrapeOpen(false); }} active={pasteMode === "json"} />
-            <ImportCard icon={Code} label="Paste HTML" onClick={() => { togglePaste("html"); setScrapeOpen(false); }} active={pasteMode === "html"} />
+            <ImportCard icon={Code} label="Import HTML" onClick={() => { togglePaste("html"); setScrapeOpen(false); }} active={pasteMode === "html"} />
           </div>
           <input ref={fileInputRef} className="hidden" type="file" accept="application/json,.json" onChange={importFile} />
 
@@ -783,7 +800,13 @@ export default function Home() {
                 onChange={(e) => setHtml(e.target.value)}
                 placeholder="Paste Douban page HTML here"
               />
-              <Button onClick={importHtml} disabled={!html.trim()} size="sm">Import HTML</Button>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={importHtml} disabled={!html.trim()} size="sm">Import HTML</Button>
+                <Button onClick={() => htmlFileInputRef.current?.click()} variant="secondary" size="sm">
+                  <FileCode className="h-3.5 w-3.5" /> Upload {htmlMediaType} HTML file
+                </Button>
+              </div>
+              <input ref={htmlFileInputRef} className="hidden" type="file" accept="text/html,.html,.htm" onChange={importHtmlFile} />
             </div>
           )}
         </section>
@@ -953,6 +976,20 @@ export default function Home() {
         {/* Library table (collapsible) */}
         {showLibrary && items.length > 0 && (
           <section className="mb-5 overflow-x-auto rounded-2xl border bg-card">
+            <div className="flex gap-1.5 border-b px-4 py-3">
+              {([["all", "All"], ["movie", "Movies"], ["book", "Books"], ["music", "Music"]] as const).map(([type, label]) => (
+                <button
+                  key={type}
+                  onClick={() => setLibraryFilter(type)}
+                  aria-pressed={libraryFilter === type}
+                  className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
+                    libraryFilter === type ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <table className="w-full min-w-[560px] text-left text-sm">
               <thead className="border-b text-[11px] uppercase tracking-wide text-muted-foreground">
                 <tr>
@@ -962,23 +999,32 @@ export default function Home() {
                   <th className="px-3 py-3">Rating</th>
                   <th className="px-3 py-3">Status</th>
                   <th className="px-3 py-3">Date</th>
+                  <th className="px-3 py-3">IDs</th>
                 </tr>
               </thead>
               <tbody>
-                {items.map((item) => (
+                {visibleItems.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-6 text-center text-xs text-muted-foreground">No items of this type yet</td>
+                  </tr>
+                )}
+                {visibleItems.map((item) => (
                   <tr
                     key={libraryRowKey(item)}
                     className="border-b last:border-0 hover:bg-muted/30"
                   >
                     <td className="px-4 py-2.5">
                       <div className="font-medium">{item.titles.en || item.titles.original || item.titles.zh || item.source_id}</div>
-                      <div className="font-mono text-[10px] text-muted-foreground">{item.source_id}</div>
+                      <div className="font-mono text-[10px] text-muted-foreground">
+                        {item.titles.zh && (item.titles.en || item.titles.original) ? `${item.titles.zh} · ` : ""}{item.source_id}
+                      </div>
                     </td>
                     <td className="px-3 py-2.5 capitalize text-muted-foreground">{item.media_type}</td>
                     <td className="px-3 py-2.5">{item.year || "—"}</td>
                     <td className="px-3 py-2.5">{item.rating ? `${item.rating.value}/${item.rating.scale}` : "—"}</td>
                     <td className="px-3 py-2.5 capitalize text-muted-foreground">{item.collection_status || "—"}</td>
                     <td className="px-3 py-2.5 text-muted-foreground">{item.consumed_date || item.marked_date || "—"}</td>
+                    <td className="px-3 py-2.5 font-mono text-[10px] text-muted-foreground">{Object.keys(item.external_ids ?? {}).join(", ") || "—"}</td>
                   </tr>
                 ))}
               </tbody>

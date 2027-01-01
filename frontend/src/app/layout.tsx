@@ -16,6 +16,9 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "DoubanRefugee",
   description: "Scrape your own Douban history and export transfer files.",
+  formatDetection: {
+    telephone: false,
+  },
 };
 
 import { I18nProvider } from "@/lib/i18n";

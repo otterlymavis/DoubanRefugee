@@ -10,8 +10,11 @@ function compact(value) {
   return (value || "").replace(/\s+/g, " ").trim();
 }
 
-function textContentFor(root) {
-  return root.body?.textContent || root.textContent || "";
+// textContent joins neighbouring elements with no gap, which can fuse two dates into one number.
+function spacedText(node) {
+  if (!node) return "";
+  if (node.nodeType === 3) return node.textContent || "";
+  return Array.from(node.childNodes).map(spacedText).join(" ");
 }
 
 function absoluteUrl(href, baseUrl = window.location.href) {
@@ -177,17 +180,30 @@ function infoValue(root, label) {
   return "";
 }
 
+// Keep in sync with findIsbn in frontend/src/lib/local-export.ts.
+function findIsbn(text) {
+  const withoutDates = text.replace(/(?<![-\d])(?:19|20)\d{2}-\d{1,2}(?:-\d{1,2})?(?![-\d])/g, "|");
+  const candidates = withoutDates.match(/(?<![-\d])(?:97[89][-\s]?(?:\d[-\s]?){9}\d|(?:\d[-\s]?){9}[\dX])(?![-\dA-Z])/gi) || [];
+  return candidates.map((value) => value.replace(/[-\s]/g, "").toUpperCase()).find(isValidIsbn);
+}
+
+function isValidIsbn(isbn) {
+  const digits = Array.from(isbn, (char) => (char === "X" ? 10 : Number(char)));
+  if (digits.length === 13) return digits.reduce((sum, digit, i) => sum + digit * (i % 2 ? 3 : 1), 0) % 10 === 0;
+  return digits.reduce((sum, digit, i) => sum + digit * (10 - i), 0) % 11 === 0;
+}
+
 function parseExternalIds(root, mediaType) {
-  const text = compact(textContentFor(root));
+  const text = spacedText(root.body || root);
   const externalIds = {};
   if (mediaType === "movie") {
     const imdb = text.match(/\btt\d{7,9}\b/i);
     if (imdb) externalIds.imdb = imdb[0];
   }
   if (mediaType === "book") {
-    const isbn = text.match(/\b(?:97[89][-\s]?)?(?:\d[-\s]?){9,12}[\dX]\b/i);
+    const isbn = findIsbn(text);
     const author = infoValue(root, "\u4F5C\u8005");
-    if (isbn) externalIds.isbn = isbn[0].replace(/[-\s]/g, "");
+    if (isbn) externalIds.isbn = isbn;
     if (author) externalIds.author = author;
   }
   if (mediaType === "music") {
@@ -205,7 +221,9 @@ function cleanTags(value) {
 }
 
 function parseIntroMetadata(root, mediaType) {
-  const introText = compact(root.querySelector(".info .intro, .intro")?.textContent || "");
+  const introNode = root.querySelector(".info .intro, .intro");
+  const pubNode = !introNode && mediaType === "book" ? root.querySelector(".pub") : null;
+  const introText = compact((introNode || pubNode)?.textContent || "");
   const parts = introText.split(/\s+\/\s+/).map(compact).filter(Boolean);
   const metadata = {};
 
@@ -219,9 +237,12 @@ function parseIntroMetadata(root, mediaType) {
   }
 
   if (mediaType === "book" || mediaType === "music") {
-    const datePart = parts.find((part) => /\b(19|20)\d{2}\b/.test(part));
+    const dateIndex = parts.findIndex((part) => /\b(19|20)\d{2}\b/.test(part));
+    const datePart = parts[dateIndex];
     const firstPart = parts[0] || "";
-    if (firstPart && !/\b(19|20)\d{2}\b/.test(firstPart)) {
+    // A .pub line reads "author / publisher / date / price"; without an author it starts at the publisher.
+    const startsWithCreator = !pubNode || (dateIndex === -1 ? parts.length : dateIndex) >= 2;
+    if (startsWithCreator && firstPart && !/\b(19|20)\d{2}\b/.test(firstPart)) {
       metadata.creators = firstPart.split(/[\/,，、]/).map(compact).filter(Boolean);
     }
     const releaseDate = datePart ? parsePartialDate(datePart) : "";
@@ -255,7 +276,7 @@ function itemFromRoot(root, anchor, mediaType, pageUrl = window.location.href, c
   if (!title) return undefined;
 
   const metadataRoot = anchor ? root : root.querySelector("#info") || root.querySelector(".subjectwrap") || root;
-  const rootText = textContentFor(metadataRoot);
+  const rootText = spacedText(metadataRoot.body || metadataRoot);
   const dateText = root.querySelector(".info .short-note .date, .info .date, .date")?.textContent || rootText;
   const markedDate = parseDate(dateText);
   const rating = anchor && collectionStatus !== "watchlist" ? parseRating(root) : undefined;
