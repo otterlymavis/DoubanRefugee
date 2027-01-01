@@ -1,5 +1,5 @@
 import { parse } from "node-html-parser";
-import type { CanonicalMedia, MediaType } from "./local-export";
+import { type CanonicalMedia, type MediaType, parseCreatorLine } from "./local-export";
 import type { DoubanBackupEntryType, DoubanStatus, StatusAuthor, StatusComment } from "./status-backup";
 
 export type ScrapePageResult = {
@@ -549,7 +549,10 @@ function parseItems(html: string, pageUrl: string, mediaType: MediaType, collect
         : undefined;
 
     // Year from intro line
-    const introText = compact(node.querySelector(".info .intro, .intro")?.text || "");
+    const introNode = node.querySelector(".info .intro, .intro");
+    const pubNode = !introNode && mediaType === "book" ? node.querySelector(".pub") : null;
+    const introText = compact((introNode || pubNode)?.text || "");
+    const creatorMetadata = mediaType === "movie" ? {} : parseCreatorLine(introText, Boolean(pubNode));
     const yearStr = introText.match(/\b(19|20)\d{2}\b/)?.[0];
 
     // Poster
@@ -574,6 +577,7 @@ function parseItems(html: string, pageUrl: string, mediaType: MediaType, collect
       marked_date: collectionStatus === "watchlist" ? markedDate : undefined,
       tags: ["douban-scrape", `douban-${collectionStatus}`, ...userTags].filter(Boolean),
       external_ids: {},
+      ...creatorMetadata,
     });
   }
 

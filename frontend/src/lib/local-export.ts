@@ -471,19 +471,22 @@ function parseIntroMetadata(node: Element, mediaType: MediaType) {
     return metadata;
   }
 
-  if (mediaType === "book" || mediaType === "music") {
-    const firstPart = parts[0] || "";
-    const dateIndex = parts.findIndex((part) => /\b(19|20)\d{2}\b/.test(part));
-    const datePart = parts[dateIndex];
-    // A .pub line reads "author / publisher / date / price"; without an author it starts at the publisher.
-    const startsWithCreator = !pubNode || (dateIndex === -1 ? parts.length : dateIndex) >= 2;
-    if (startsWithCreator && firstPart && !/\b(19|20)\d{2}\b/.test(firstPart)) {
-      metadata.creators = firstPart.split(/[/,，、]/).map(compact).filter(Boolean);
-    }
-    const releaseDate = datePart ? parsePartialDate(datePart) : "";
-    if (releaseDate) metadata.release_date = releaseDate;
-  }
+  return parseCreatorLine(introText, Boolean(pubNode));
+}
 
+/** Reads the creator and release date from a book or music list entry's "a / b / date" line. */
+export function parseCreatorLine(text: string, isPubLine = false) {
+  const parts = text.split(/\s+\/\s+/).map(compact).filter(Boolean);
+  const metadata: Pick<CanonicalMedia, "release_date" | "creators"> = {};
+  const firstPart = parts[0] || "";
+  const dateIndex = parts.findIndex((part) => /\b(19|20)\d{2}\b/.test(part));
+  // A .pub line reads "author / publisher / date / price"; without an author it starts at the publisher.
+  const startsWithCreator = !isPubLine || (dateIndex === -1 ? parts.length : dateIndex) >= 2;
+  if (startsWithCreator && firstPart && !/\b(19|20)\d{2}\b/.test(firstPart)) {
+    metadata.creators = firstPart.split(/[/,，、]/).map(compact).filter(Boolean);
+  }
+  const releaseDate = dateIndex === -1 ? "" : parsePartialDate(parts[dateIndex]);
+  if (releaseDate) metadata.release_date = releaseDate;
   return metadata;
 }
 
