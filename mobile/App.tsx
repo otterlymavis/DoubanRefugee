@@ -122,7 +122,7 @@ export default function App() {
     <SafeAreaProvider>
       <SafeAreaView style={styles.safe} edges={["top", "right", "bottom", "left"]}>
         <StatusBar style="dark" />
-        <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+        <ScrollView automaticallyAdjustKeyboardInsets contentContainerStyle={styles.page} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
           <Text style={styles.title}>DoubanRefugee</Text>
           <Text style={styles.subtitle}>Local files. No passwords.</Text>
@@ -176,7 +176,10 @@ export default function App() {
           </View>
           <Text style={styles.label}>JSON</Text>
           <TextInput
+            autoCapitalize="none"
+            autoCorrect={false}
             multiline
+            spellCheck={false}
             onChangeText={setJsonInput}
             placeholder='{"items":[...]}'
             style={[styles.input, styles.jsonInput]}
@@ -249,7 +252,7 @@ function MediaRow({ item }: { item: CanonicalMedia }) {
       <View style={styles.mediaMain}>
         <Text style={styles.mediaTitle}>{title}</Text>
         <Text style={styles.mediaMeta}>
-          {item.media_type} / {item.year || "year"} / {item.collection_status || "item"}
+          {[item.media_type, item.year, item.collection_status].filter(Boolean).join(" / ")}
         </Text>
       </View>
       <Text style={styles.rating}>{item.rating ? `${item.rating.value}/${item.rating.scale}` : "-"}</Text>
@@ -308,7 +311,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  jsonInput: { minHeight: 112 },
+  jsonInput: { maxHeight: 220, minHeight: 112 },
   row: { flexDirection: "row", gap: 8 },
   exportGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   button: {
