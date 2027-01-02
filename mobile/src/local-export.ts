@@ -54,19 +54,21 @@ export function renderExport(items: CanonicalMedia[], destination: Destination, 
 
   switch (destination) {
     case "letterboxd":
-      return csvFile("letterboxd.csv", ["Title", "Year", "Rating", "WatchedDate", "Review", "Tags"], scoped, (item) => [
+      return csvFile("letterboxd.csv", ["Title", "Year", "Rating", "WatchedDate", "Review", "Tags", "imdbID"], scoped, (item) => [
         titleFor(item),
         item.year || "",
         ratingFor(item),
         item.consumed_date || "",
         item.review || "",
         (item.tags || []).join(", "),
+        item.external_ids?.imdb || "",
       ]);
     case "letterboxd-watchlist":
-      return csvFile("letterboxd-watchlist.csv", ["Title", "Year", "Tags"], scoped, (item) => [
+      return csvFile("letterboxd-watchlist.csv", ["Title", "Year", "Tags", "imdbID"], scoped, (item) => [
         titleFor(item),
         item.year || "",
         (item.tags || []).join(", "),
+        item.external_ids?.imdb || "",
       ]);
     case "filmarks":
       return csvFile("filmarks.csv", ["title", "year", "rating", "watched_date", "comment"], scoped, (item) => [
@@ -77,12 +79,13 @@ export function renderExport(items: CanonicalMedia[], destination: Destination, 
         item.review || "",
       ]);
     case "goodreads":
-      return csvFile("goodreads.csv", ["Title", "Author", "My Rating", "Date Read", "My Review"], scoped, (item) => [
+      return csvFile("goodreads.csv", ["Title", "Author", "My Rating", "Date Read", "My Review", "ISBN"], scoped, (item) => [
         titleFor(item),
         creatorFor(item, "author"),
         ratingFor(item),
         item.consumed_date || "",
         item.review || "",
+        item.external_ids?.isbn || "",
       ]);
     case "rateyourmusic":
       return csvFile("rateyourmusic.csv", ["Artist", "Release", "Rating", "Date", "Review"], scoped, (item) => [
@@ -177,7 +180,7 @@ function normalizeItem(item: CanonicalMedia): CanonicalMedia {
     source_url: urlString(item.source_url),
     poster_url: urlString(item.poster_url),
     collection_status: normalizeCollectionStatus(item.collection_status),
-    titles: stringRecord(item.titles),
+    titles: normalizeTitles(item.titles, mediaType),
     year: yearNumber(item.year),
     release_date: stringOrNull(item.release_date),
     creators: stringArray(item.creators),
@@ -196,9 +199,42 @@ function sourceKey(item: CanonicalMedia) {
 }
 
 function mergeSameSourceItem(existing: CanonicalMedia | undefined, incoming: CanonicalMedia): CanonicalMedia {
-  if (!existing || incoming.collection_status) return incoming;
-  if (!existing.collection_status) return incoming;
-  return { ...incoming, collection_status: existing.collection_status };
+  if (!existing) return incoming;
+  // List pages lack the titles and IDs that Enrich looks up, so a re-import must not erase them.
+  const { imdb, barcode, isbn } = existing.external_ids || {};
+  const kept = {
+    ...(imdb ? { imdb } : {}),
+    ...(barcode ? { barcode } : {}),
+    // Older imports could turn adjacent dates into a 10-digit "ISBN"; only 13-digit ones are safe to keep.
+    ...(isbn && /^97[89]\d{10}$/.test(isbn) ? { isbn } : {}),
+  };
+  return {
+    ...incoming,
+    collection_status: incoming.collection_status || existing.collection_status,
+    titles: { ...existing.titles, ...incoming.titles },
+    year: incoming.year ?? existing.year,
+    external_ids: { ...kept, ...incoming.external_ids },
+  };
+}
+
+/** Douban movie lists show every title in one line: "中文名 / Original Title / 又名(港)". */
+function normalizeTitles(value: unknown, mediaType: MediaType): Record<string, string> {
+  const titles = stringRecord(value);
+  if (mediaType !== "movie" || !titles.zh || titles.en || titles.original) return titles;
+  const [zh, ...others] = titles.zh.split(/\s+\/\s+/).map((part) => part.trim()).filter(Boolean);
+  if (!zh || others.length === 0) return titles;
+  const en = [zh, ...others].map(withoutRegion).find(isLatinTitle);
+  // A region mark such as (港) means a local alias, not the original title.
+  const original = withoutRegion(others[0]) === others[0] && !isLatinTitle(others[0]) ? others[0] : undefined;
+  return { ...titles, zh, ...(en ? { en } : {}), ...(original ? { original } : {}) };
+}
+
+function withoutRegion(title: string) {
+  return title.replace(/\s*[(（][^()（）]*\p{Script=Han}[^()（）]*[)）]\s*$/u, "");
+}
+
+function isLatinTitle(title: string) {
+  return /\p{Script=Latin}/u.test(title) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(title);
 }
 
 function normalizeCollectionStatus(status: CanonicalMedia["collection_status"]) {

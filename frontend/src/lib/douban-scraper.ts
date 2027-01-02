@@ -1,5 +1,5 @@
 import { parse } from "node-html-parser";
-import { type CanonicalMedia, type MediaType, parseCreatorLine } from "./local-export";
+import { type CanonicalMedia, type MediaType, findIsbn, isLatinTitle, parseCreatorLine } from "./local-export";
 import type { DoubanBackupEntryType, DoubanStatus, StatusAuthor, StatusComment } from "./status-backup";
 
 export type ScrapePageResult = {
@@ -57,9 +57,11 @@ const SUPPORTED_ACCOUNT_PATHS = new Set([
 
 export type EnrichResult = {
   sourceId: string;
+  englishTitle?: string;
   originalTitle?: string;
-  alternativeTitles: string[];
   imdbId?: string;
+  isbn?: string;
+  barcode?: string;
   year?: number;
 };
 
@@ -85,23 +87,35 @@ export async function enrichSubject(sourceId: string, mediaType: MediaType, cook
   const yearText = compact(root.querySelector("span.year, h1 .year")?.text || "");
   const year = yearText.match(/\b(19|20)\d{2}\b/)?.[0];
 
-  // Alternative titles — Douban lists them under "又名:" in #info
   const infoEl = root.querySelector("#info");
   const infoText = infoEl?.text || "";
+  const field = (label: string) => compact(infoText.match(new RegExp(`${label}[：:]\\s*([^\\n]+)`))?.[1] || "");
 
-  // "又名:" line
-  const altSection = infoText.match(/又名[：:]\s*([^\n]+)/)?.[1] || "";
-  const alternativeTitles = altSection.split(/\s*\/\s*/).map(compact).filter(Boolean);
+  const alternativeTitles = field("又名").split(/\s+\/\s+/).map(compact).filter(Boolean);
 
-  // First Latin-script alternative = original/English title
-  const originalTitle = alternativeTitles.find((t) => /^[A-Za-z]/.test(t));
+  let originalTitle = mediaType === "book" ? field("原作名") : "";
+  if (mediaType === "movie") {
+    // The heading reads "中文名 Original Title"; the page title holds only the Chinese name.
+    const heading = compact(root.querySelector("[property='v:itemreviewed']")?.text || "");
+    const chineseTitle = compact(root.querySelector("title")?.text || "").replace(/\s*\(豆瓣\)$/, "");
+    if (chineseTitle && heading.startsWith(`${chineseTitle} `)) originalTitle = heading.slice(chineseTitle.length).trim();
+  }
+  const englishTitle = [originalTitle, ...alternativeTitles].find(isLatinTitle);
 
   // IMDb ID from a link or plain text in #info
   const imdbLink = infoEl?.querySelector("a[href*='imdb.com']");
-  const imdbText = imdbLink?.getAttribute("href") || imdbLink?.text || infoText;
-  const imdbId = imdbText.match(/\btt\d{7,9}\b/i)?.[0];
+  const imdbText = imdbLink?.getAttribute("href") || infoText;
+  const imdbId = mediaType === "movie" ? imdbText.match(/\btt\d{7,9}\b/i)?.[0] : undefined;
 
-  return { sourceId, originalTitle, alternativeTitles, imdbId, year: year ? Number(year) : undefined };
+  return {
+    sourceId,
+    englishTitle,
+    originalTitle: originalTitle && originalTitle !== englishTitle ? originalTitle : undefined,
+    imdbId,
+    isbn: mediaType === "book" ? findIsbn(field("ISBN")) : undefined,
+    barcode: mediaType === "music" ? field("条形码").match(/^\d{8,14}/)?.[0] : undefined,
+    year: year ? Number(year) : undefined,
+  };
 }
 
 export function doubanPageUrl(userId: string, mediaType: MediaType, status: "collect" | "wish", start = 0): string {
@@ -258,7 +272,14 @@ async function fetchDouban(
 
     const location = response.headers.get("location");
     if (!location) return { response, url: currentUrl };
-    currentUrl = requireDoubanUrl(new URL(location, currentUrl).href, allowedHosts);
+    const target = new URL(location, currentUrl);
+    if (target.hostname === "sec.douban.com") {
+      throw new Error("Douban asked for a browser check. Open Douban in your browser, pass the check, then paste a fresh cookie or use the extension.");
+    }
+    if (target.hostname === "accounts.douban.com") {
+      throw new Error("Douban requires login for this page. Paste your session cookie and try again.");
+    }
+    currentUrl = requireDoubanUrl(target.href, allowedHosts);
   }
 
   throw new Error("Douban redirected too many times.");

@@ -3,6 +3,7 @@ import { StatusBar } from "expo-status-bar";
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -28,6 +29,9 @@ const exportTargets: { destination: Destination; label: string; mediaType?: Medi
   { destination: "notion", label: "Notion", primary: true },
   { destination: "backup", label: "Backup", primary: true },
 ];
+
+// The list sits above Import and Export, so a long library must not push them out of reach.
+const MAX_VISIBLE_ITEMS = 20;
 
 const flowSteps = [
   { icon: "DB", label: "Scrape" },
@@ -100,9 +104,10 @@ export default function App() {
   }
 
   function clearLibrary() {
-    void act(async () => {
-      await updateLibrary([], "Cleared.");
-    });
+    Alert.alert("Clear library?", `This deletes all ${items.length} item(s) from this device and cannot be undone.`, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Delete", style: "destructive", onPress: () => void act(() => updateLibrary([], "Cleared.")) },
+    ]);
   }
 
   function shareExport(destination: Destination, mediaType?: MediaType) {
@@ -117,7 +122,7 @@ export default function App() {
     <SafeAreaProvider>
       <SafeAreaView style={styles.safe} edges={["top", "right", "bottom", "left"]}>
         <StatusBar style="dark" />
-        <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+        <ScrollView automaticallyAdjustKeyboardInsets contentContainerStyle={styles.page} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
           <Text style={styles.title}>DoubanRefugee</Text>
           <Text style={styles.subtitle}>Local files. No passwords.</Text>
@@ -143,8 +148,11 @@ export default function App() {
           {items.length === 0 ? (
             <Text style={styles.empty}>No media yet.</Text>
           ) : (
-            items.map((item) => <MediaRow item={item} key={`${item.media_type}:${item.source_id}:${item.collection_status || "item"}`} />)
+            items.slice(0, MAX_VISIBLE_ITEMS).map((item) => <MediaRow item={item} key={`${item.media_type}:${item.source_id}:${item.collection_status || "item"}`} />)
           )}
+          {items.length > MAX_VISIBLE_ITEMS ? (
+            <Text style={styles.empty}>+{items.length - MAX_VISIBLE_ITEMS} more. Exports include every item.</Text>
+          ) : null}
         </Panel>
 
         <Panel title="Export">
@@ -168,7 +176,10 @@ export default function App() {
           </View>
           <Text style={styles.label}>JSON</Text>
           <TextInput
+            autoCapitalize="none"
+            autoCorrect={false}
             multiline
+            spellCheck={false}
             onChangeText={setJsonInput}
             placeholder='{"items":[...]}'
             style={[styles.input, styles.jsonInput]}
@@ -241,7 +252,7 @@ function MediaRow({ item }: { item: CanonicalMedia }) {
       <View style={styles.mediaMain}>
         <Text style={styles.mediaTitle}>{title}</Text>
         <Text style={styles.mediaMeta}>
-          {item.media_type} / {item.year || "year"} / {item.collection_status || "item"}
+          {[item.media_type, item.year, item.collection_status].filter(Boolean).join(" / ")}
         </Text>
       </View>
       <Text style={styles.rating}>{item.rating ? `${item.rating.value}/${item.rating.scale}` : "-"}</Text>
@@ -300,7 +311,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  jsonInput: { minHeight: 112 },
+  jsonInput: { maxHeight: 220, minHeight: 112 },
   row: { flexDirection: "row", gap: 8 },
   exportGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   button: {
